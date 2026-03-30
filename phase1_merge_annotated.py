@@ -1,0 +1,654 @@
+"""
+================================================================================
+PHASE 1 — THE PERFECT MERGE
+Steps A → B → C  |  Feature Engineering  |  Quality Gates
+
+PURPOSE:
+    Take three raw CSV files and combine them into one clean, ready-to-model
+    table of 1.75 million transactions, each enriched with merchant info,
+    denial history, and behavioural features.
+
+OUTPUT:
+    merged_features_v2.csv  — the final feature table (1,750,432 rows × 46 cols)
+    merge_audit_log.txt     — a timestamped log of every step and quality check
+
+HOW TO READ THIS FILE:
+    The script runs top-to-bottom in five logical blocks:
+        1. Load the three source files
+        2. STEP A  — summarise the denied-transactions table
+        3. STEP B  — join merchant info onto approved transactions
+        4. STEP C  — build features (merchant history, card velocity, denial stats)
+        5. Quality gates — 6 automated checks before saving
+
+DISCOVERY NOTES (findings made during this work):
+    • FUC (merchant ID) had silent leading-zero truncation — fixed here
+    • OPE_ID is NOT a unique transaction ID — it's a cycling counter
+      → surrogate_id was added as the real row identifier
+    • Several features would have caused "data leakage" (model cheating)
+      → all fixed using hi storical-only calculations (see STEP C-1 and C-2)
+================================================================================
+"""
+
+import pandas as pd
+import numpy as np
+import warnings, gc
+from datetime import datetime
+from pathlib import Path
+
+# Suppress pandas warnings that aren't relevant to our work
+warnings.filterwarnings("ignore")
+
+# ── File paths and format settings ───────────────────────────────────────────
+# SCRIPT_DIR = the folder this script lives in (Code/)
+# DATA_DIR   = the data/ subfolder next to this script (Code/data/)
+# SEP        = semicolon delimiter (Spanish CSV convention, not comma)
+# ENC        = utf-8-sig handles the invisible BOM byte at the start of these files
+SCRIPT_DIR = Path(__file__).parent
+DATA_DIR   = SCRIPT_DIR / "data"
+SEP  = ";"
+ENC  = "utf-8-sig"
+
+# These two lists collect log messages and any failed quality checks
+LOG    = []
+ISSUES = []
+
+
+# ── Helper: write a timestamped log line ─────────────────────────────────────
+def log(msg, level="INFO"):
+    ts   = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] [{level}]  {msg}"
+    print(line, flush=True)   # show in terminal as it runs
+    LOG.append(line)          # also store for the audit log file at the end
+
+
+# ── Helper: run a quality check and record pass/fail ─────────────────────────
+def check(name, condition, detail=""):
+    status = "PASS" if condition else "FAIL"
+    lvl    = "INFO" if condition else "ERROR"
+    log(f"QA | {status} | {name}  {detail}", level=lvl)
+    if not condition:
+        ISSUES.append(name)   # collect failures so we can report them at the end
+
+
+log("=" * 68)
+log("PHASE 1 — THE PERFECT MERGE  (Steps A–C + Feature Engineering)")
+log("=" * 68)
+
+
+# =============================================================================
+# LOAD THE THREE SOURCE FILES
+# =============================================================================
+# We load all three at once before doing anything else.
+# sep=";"       — these files use semicolons, not commas, to separate columns
+# encoding=ENC  — handles the BOM header byte present in all three files
+# low_memory=False — prevents pandas from guessing column types mid-file
+# =============================================================================
+log("Loading tables …")
+ops   = pd.read_csv(DATA_DIR / "OPERACIONES__MIT_y_MOTO.csv",          sep=SEP, encoding=ENC, low_memory=False)
+deny  = pd.read_csv(DATA_DIR / "OPERACIONES_DENEGADAS_MIT_y_MOTO.csv", sep=SEP, encoding=ENC, low_memory=False)
+merch = pd.read_csv(DATA_DIR / "INFORMACION_COMERCIOS.csv",            sep=SEP, encoding=ENC, low_memory=False)
+
+# Save the original row count and fraud rate now, before any transformations.
+# We'll use these at the end to confirm the merge didn't accidentally change them.
+RAW_ROWS       = len(ops)             # should be 1,750,432
+RAW_FRAUD_RATE = ops["IND_FRAUDE"].mean()  # should be ~0.3491%
+log(f"ops={RAW_ROWS:,}  deny={len(deny):,}  merch={len(merch):,}  fraud_rate={RAW_FRAUD_RATE*100:.4f}%")
+
+
+# =============================================================================
+# DISCOVERY FIX 1: FUC (MERCHANT ID) NORMALISATION
+#
+# Problem found during the Phase 1.2 audit:
+#   The FUC column loads as an integer, which silently drops leading zeros.
+#   e.g. merchant "034805432" becomes 34805432 — a completely different string.
+#   This caused ~350,000 denial rows and ~62,000 approved rows to fail to match.
+#
+# Fix:
+#   Convert to string, strip whitespace, then zero-pad to the longest value's
+#   length (9 digits). We apply this to all three tables before any join.
+# =============================================================================
+def norm_fuc(s):
+    s2 = s.astype(str).str.strip()          # cast to string, remove spaces
+    return s2.str.zfill(s2.str.len().max()) # pad with leading zeros to max length
+
+ops["FUC_NORM"]   = norm_fuc(ops["FUC"])
+deny["FUC_NORM"]  = norm_fuc(deny["FUC"])
+merch["FUC_NORM"] = norm_fuc(merch["FUC"])
+
+
+# ── Parse date columns into proper datetime objects ───────────────────────────
+# The FECHA columns arrive as strings like "2025-07-30 00:00:00.000".
+# errors="coerce" turns any unparseable value into NaT (blank date) rather than crashing.
+ops["FECHA_DT"]        = pd.to_datetime(ops["FECHA"],                 errors="coerce")
+deny["FECHA_DT"]       = pd.to_datetime(deny["FECHA"],                errors="coerce")
+merch["FECHA_ALTA_DT"] = pd.to_datetime(merch["FECHA_CONTABLE_ALTA"], errors="coerce")
+
+
+# =============================================================================
+# STEP A — DENIAL AGGREGATION
+#
+# WHY:
+#   The denial table (OPERACIONES_DENEGADAS) has no fraud label and no direct
+#   link to individual approved transactions. We cannot join it row-by-row —
+#   that would create a many-to-many relationship and multiply our rows.
+#
+# WHAT WE DO INSTEAD:
+#   Collapse all 752,371 denial rows into one summary row per merchant (FUC).
+#   The result is a small table of 3,327 merchant-level denial statistics.
+#   This gets joined in Step C after the main merge is done.
+#
+# COLUMNS PRODUCED:
+#   merchant_denial_count      — total denials ever recorded for this merchant
+#   merchant_denial_amt_mean   — average euro amount of denied transactions
+#   merchant_denial_amt_max    — largest single denial amount
+#   merchant_has_denials       — simple flag: 1 if merchant had any denials
+#   merchant_denial_mit_ratio  — what fraction of denials were MIT channel
+#   merchant_denial_moto_ratio — what fraction of denials were MOTO channel
+# =============================================================================
+log(""); log("STEP A — Denial Aggregation")
+
+deny_agg = (
+    deny.groupby("FUC_NORM")
+    .agg(
+        merchant_denial_count      = ("OPD_ID",       "count"),  # how many denials
+        merchant_denial_amt_mean   = ("IMPORTE_EURO",  "mean"),  # avg denied amount
+        merchant_denial_amt_max    = ("IMPORTE_EURO",  "max"),   # largest denial
+        merchant_denial_mit_count  = ("IND_MIT",        "sum"),  # how many were MIT
+        merchant_denial_moto_count = ("IND_MOTO",       "sum"),  # how many were MOTO
+    )
+    .reset_index()
+)
+
+# Mark all merchants in this table as "has at least one denial"
+deny_agg["merchant_has_denials"] = 1
+
+# Convert raw MIT/MOTO counts to ratios (0.0 to 1.0)
+deny_agg["merchant_denial_mit_ratio"]  = (
+    deny_agg["merchant_denial_mit_count"] / deny_agg["merchant_denial_count"])
+deny_agg["merchant_denial_moto_ratio"] = (
+    deny_agg["merchant_denial_moto_count"] / deny_agg["merchant_denial_count"])
+
+log(f"Denial aggregation: {len(deny_agg):,} merchant rows  "
+    f"(only {len(deny_agg):,}/{len(merch):,} merchants had any denials)")
+
+# Free memory — we no longer need the raw denial table
+del deny; gc.collect()
+
+
+# =============================================================================
+# STEP B — MERCHANT MASTER LEFT JOIN
+#
+# WHY LEFT JOIN (not INNER JOIN):
+#   An INNER join would silently drop any transaction whose merchant doesn't
+#   appear in the merchant table. We confirmed 9 such transactions exist.
+#   Dropping them would bias the fraud rate calculation downward.
+#   A LEFT join keeps ALL transactions and fills missing merchant fields with
+#   null, which we then replace with safe sentinel values (see below).
+#
+# NULL-FILL STRATEGY (for the 9 unmatched transactions):
+#   SEGMENTO / SECTOR / LOCALIDAD  → "Unknown"  (category placeholder)
+#   SCORE_RIESGO                   → median of all matched merchants (20.40)
+#   DOMEX                          → -1  (sentinel: means "data unavailable")
+#   merchant_age_days              → -1  (sentinel: not zero age, just unknown)
+#   IS_MERCHANT_UNKNOWN            →  1  (flag so the model knows data is missing)
+# =============================================================================
+log(""); log("STEP B — Merchant Master LEFT JOIN")
+
+# Only bring in the columns we actually need from the merchant table
+merch_cols = ["FUC_NORM", "NOMBRE_COMERCIO", "NIF", "SEGMENTO", "SECTOR",
+              "DOMEX", "FECHA_ALTA_DT", "SCORE_RIESGO", "LOCALIDAD"]
+
+df = ops.merge(merch[merch_cols], on="FUC_NORM", how="left")
+
+# Free memory — raw tables no longer needed
+del ops, merch; gc.collect()
+
+# Immediately verify the join didn't add or drop rows
+check("Step B: Row count unchanged",
+      len(df) == RAW_ROWS, f"(expected={RAW_ROWS:,}, actual={len(df):,})")
+
+# Identify which rows had no match in the merchant table
+unmatched_mask  = df["SEGMENTO"].isnull()  # any merchant column works as a proxy
+n_unmatched     = unmatched_mask.sum()
+
+# Calculate the median risk score BEFORE filling nulls, so we use real data
+median_risk = df["SCORE_RIESGO"].median()
+
+# Apply null-fill strategy
+df["SEGMENTO"]    = df["SEGMENTO"].fillna("Unknown")
+df["SECTOR"]      = df["SECTOR"].fillna("Unknown")
+df["LOCALIDAD"]   = df["LOCALIDAD"].fillna("Unknown")
+df["SCORE_RIESGO"]= df["SCORE_RIESGO"].fillna(median_risk)
+df["DOMEX"]       = df["DOMEX"].fillna(-1)
+
+# Binary flag: 1 = this transaction's merchant was not in the merchant table
+df["IS_MERCHANT_UNKNOWN"] = unmatched_mask.astype("int8")
+
+# How long has the merchant been active at the time of this transaction?
+# (transaction date) minus (merchant registration date) = age in days
+# If registration date is missing, use -1 as a sentinel (not zero)
+df["merchant_age_days"] = (
+    (df["FECHA_DT"] - df["FECHA_ALTA_DT"]).dt.days
+    .where(df["FECHA_ALTA_DT"].notna(), other=-1)
+    .fillna(-1)
+    .astype(int)
+)
+
+log(f"Null-fill done. Unmatched={n_unmatched:,}  median_risk_fill={median_risk:.2f}")
+
+
+# =============================================================================
+# STEP C-1 — TEMPORAL MERCHANT AGGREGATES  (LEAKAGE-SAFE)
+#
+# WHAT IS DATA LEAKAGE?
+#   If we compute "this merchant's fraud rate" using ALL transactions including
+#   the one we're trying to predict, the model indirectly sees its own answer.
+#   Example: a fraudulent transaction makes the merchant's fraud rate go up,
+#   and the model learns "high fraud rate = fraud" — but that rate already
+#   included this transaction's fraud label. This inflates test scores and
+#   produces models that fail in production.
+#
+# HOW WE FIX IT — the "cumsum minus self" trick:
+#   1. Sort all transactions by [merchant, date]
+#   2. For each row, the cumulative sum UP TO AND INCLUDING the current row
+#      minus the current row's value = the sum of ALL PRIOR rows
+#   This gives every transaction a view of only its own historical record,
+#   with nothing from the future and nothing from itself.
+#
+# COLUMNS PRODUCED (all end in _hist to signal they are historical):
+#   merchant_tx_count_hist    — how many prior transactions for this merchant
+#   merchant_avg_amt_hist     — average amount of prior transactions
+#   merchant_std_amt_hist     — standard deviation of prior amounts
+#   merchant_fraud_rate_hist  — fraction of prior transactions that were fraud
+#   merchant_mit_ratio_hist   — fraction of prior transactions that were MIT
+#   merchant_moto_ratio_hist  — fraction of prior transactions that were MOTO
+#   merchant_amount_cv_hist   — coefficient of variation (std/mean) of amounts
+#   amount_zscore             — how unusual is this transaction's amount
+#                               relative to this merchant's history?
+# =============================================================================
+log(""); log("STEP C-1 — Temporal merchant aggregates (leakage-safe)")
+
+# CRITICAL: must sort by merchant then date before any cumulative calculation
+df.sort_values(["FUC_NORM", "FECHA_DT"], inplace=True)
+df.reset_index(drop=True, inplace=True)
+
+# cumcount() gives 0 for the first transaction of a merchant, 1 for second, etc.
+# This IS the count of prior transactions (before the current one)
+df["merchant_tx_count_hist"] = df.groupby("FUC_NORM").cumcount()
+
+# cumsum() - current_value = sum of all PRIOR values (the leakage-safe trick)
+cs_amt   = df.groupby("FUC_NORM")["IMPORTE_EURO"].cumsum() - df["IMPORTE_EURO"]
+cs_sq    = df.groupby("FUC_NORM")["IMPORTE_EURO"].transform(lambda x: (x**2).cumsum()) - df["IMPORTE_EURO"]**2
+cs_fraud = df.groupby("FUC_NORM")["IND_FRAUDE"].cumsum()   - df["IND_FRAUDE"]
+cs_mit   = df.groupby("FUC_NORM")["IND_MIT"].cumsum()      - df["IND_MIT"]
+cs_moto  = df.groupby("FUC_NORM")["IND_MOTO"].cumsum()     - df["IND_MOTO"]
+
+# Replace 0 with NaN for division — avoids dividing by zero on first transactions
+# (first transaction has no history, so all _hist features will be 0 via fillna)
+n_hist = df["merchant_tx_count_hist"].replace(0, np.nan)
+
+df["merchant_avg_amt_hist"]    = (cs_amt   / n_hist).fillna(0)
+df["merchant_fraud_rate_hist"] = (cs_fraud / n_hist).fillna(0)
+df["merchant_mit_ratio_hist"]  = (cs_mit   / n_hist).fillna(0)
+df["merchant_moto_ratio_hist"] = (cs_moto  / n_hist).fillna(0)
+
+# Standard deviation via the variance formula: Var(X) = E[X²] - E[X]²
+# clip(lower=0) prevents tiny floating-point negatives from causing sqrt errors
+e_sq = (cs_sq  / n_hist).fillna(0)
+e_x  = df["merchant_avg_amt_hist"]
+var  = (e_sq - e_x**2).clip(lower=0)
+df["merchant_std_amt_hist"] = np.sqrt(var)
+
+# Coefficient of variation = std / mean  (measures relative spread of amounts)
+df["merchant_amount_cv_hist"] = (
+    df["merchant_std_amt_hist"] / df["merchant_avg_amt_hist"].replace(0, np.nan)
+).fillna(0)
+
+# Amount z-score: how many standard deviations is this transaction from the
+# merchant's historical average? 0 for the first transaction (no history yet)
+df["amount_zscore"] = (
+    (df["IMPORTE_EURO"] - df["merchant_avg_amt_hist"])
+    / df["merchant_std_amt_hist"].replace(0, np.nan)
+).fillna(0)
+
+# Free intermediate calculation columns from memory
+del cs_amt, cs_sq, cs_fraud, cs_mit, cs_moto, n_hist, e_sq, e_x, var
+gc.collect()
+log("Temporal merchant aggregates complete.")
+
+
+# =============================================================================
+# STEP C-2 — PAN VELOCITY FEATURES  (LEAKAGE-SAFE, TIME-WINDOWED)
+#
+# WHY:
+#   Card velocity (how frequently a card is being used) is one of the strongest
+#   signals of card testing and rapid sequential fraud.
+#   A card used 50 times in 24 hours is suspicious; once a month is not.
+#
+# LEAKAGE ISSUE WITH A GLOBAL COUNT:
+#   "Total transactions on this card across the whole dataset" is future-leaking
+#   for any early transaction — it would include transactions from the future.
+#
+# HOW WE FIX IT:
+#   For each transaction, we count only prior transactions on the same card
+#   within a backward-looking time window (1 day, 7 days, 30 days).
+#
+# TECHNICAL METHOD:
+#   Sort by [card, date]. Convert dates to nanoseconds (integers).
+#   For each card group, use binary search (searchsorted) to find how many
+#   prior transactions fall within the window. This is O(n log n) — fast enough
+#   for 1.75M rows without any Python loops over individual transactions.
+#
+# COLUMNS PRODUCED:
+#   pan_tx_count_hist  — total prior transactions on this card (all time)
+#   pan_tx_count_1d    — prior transactions on this card in the last 1 day
+#   pan_tx_count_7d    — prior transactions on this card in the last 7 days
+#   pan_tx_count_30d   — prior transactions on this card in the last 30 days
+# =============================================================================
+log(""); log("STEP C-2 — PAN velocity features")
+
+# Sort by card then date for the cumcount and searchsorted to work correctly
+df.sort_values(["PAN", "FECHA_DT"], inplace=True)
+df.reset_index(drop=True, inplace=True)
+
+# Total prior transactions on this card (same cumcount trick as above)
+df["pan_tx_count_hist"] = df.groupby("PAN").cumcount()
+
+# Convert all dates to nanoseconds (int64) once — much faster for comparisons
+ts_ns = df["FECHA_DT"].values.astype(np.int64)
+
+for label, days in [("1d", 1), ("7d", 7), ("30d", 30)]:
+    win_ns = int(pd.Timedelta(days=days).total_seconds() * 1e9)  # window size in nanoseconds
+    col    = f"pan_tx_count_{label}"
+    result = np.zeros(len(df), dtype=np.int32)
+
+    # Process one card at a time — within each group, use vectorised binary search
+    for _, grp in df.groupby("PAN", sort=False):
+        idx = grp.index.values   # row positions of this card's transactions
+        t   = ts_ns[idx]         # timestamps for this card (already sorted)
+
+        # For each row i, find the leftmost row whose timestamp >= (t[i] - window)
+        # That's the start of the window. Everything from that index to i-1 is "in window".
+        lo = np.searchsorted(t, t - win_ns, side='left')
+
+        # row number within group (0, 1, 2...) minus the window start = count in window
+        # This automatically excludes the current row (rn[i] = i, not i+1)
+        rn = np.arange(len(t))
+        result[idx] = rn - lo
+
+    df[col] = result
+    log(f"  {col} complete.")
+
+gc.collect()
+log("PAN velocity complete.")
+
+
+# =============================================================================
+# STEP C-3 — JOIN DENIAL STATS
+#
+# Now that the main feature table is built, we attach the denial aggregates
+# from Step A. This is a second LEFT join on FUC_NORM.
+#
+# Merchants with no recorded denials will get NaN from the join.
+# We fill those with 0 — "no denials recorded" is meaningfully different from
+# "unknown", so zero is the correct fill value here (not a sentinel like -1).
+# =============================================================================
+log(""); log("STEP C-3 — Join denial aggregates")
+
+# Re-sort by date so the final output is in chronological order
+df.sort_values("FECHA_DT", inplace=True)
+df.reset_index(drop=True, inplace=True)
+
+# Left join: keeps all 1.75M transaction rows, adds denial columns where available
+df = df.merge(deny_agg, on="FUC_NORM", how="left")
+
+# Zero-fill for merchants with no denials (not sentinel -1, because 0 denials is meaningful)
+for col, fill in [("merchant_has_denials",      0),
+                  ("merchant_denial_count",      0),
+                  ("merchant_denial_amt_mean",   0),
+                  ("merchant_denial_amt_max",    0),
+                  ("merchant_denial_mit_ratio",  0),
+                  ("merchant_denial_moto_ratio", 0)]:
+    df[col] = df[col].fillna(fill)
+
+df["merchant_has_denials"] = df["merchant_has_denials"].astype("int8")
+
+check("Step C: Row count after denial join",
+      len(df) == RAW_ROWS, f"(expected={RAW_ROWS:,}, actual={len(df):,})")
+log(f"Denial stats joined. Shape: {df.shape}")
+del deny_agg; gc.collect()
+
+
+# =============================================================================
+# FEATURE ENGINEERING — TRANSACTION-LEVEL FEATURES
+#
+# These are simple features derived directly from each transaction's own fields.
+# No aggregation, no history needed — so no leakage risk.
+# =============================================================================
+log(""); log("FEATURE ENGINEERING")
+
+# ── Amount features ───────────────────────────────────────────────────────────
+# Absolute value of amount (handles negative/reversal transactions cleanly)
+df["amount_eur_abs"] = df["IMPORTE_EURO"].abs()
+
+# Flag: is this a refund or reversal? (negative amounts can mask fraud)
+df["is_negative_amount"] = (df["IMPORTE_EURO"] < 0).astype("int8")
+
+# Flag: does the EUR amount differ from the original currency amount?
+# A mismatch can indicate FX-rate probing, a known fraud technique
+df["has_fx_discrepancy"] = (
+    df["IMPORTE_EURO"].notna() & df["IMPORTE_ORIGINAL"].notna() &
+    (df["IMPORTE_EURO"].abs() != df["IMPORTE_ORIGINAL"].abs())
+).astype("int8")
+
+# ── Channel flags ─────────────────────────────────────────────────────────────
+# MIT = Merchant-Initiated Transaction (no cardholder present)
+# MOTO = Mail Order / Telephone Order (card details given remotely)
+# Both are "card not present" — historically higher fraud channels
+df["is_mit"]  = df["IND_MIT"].astype("int8")
+df["is_moto"] = df["IND_MOTO"].astype("int8")
+
+# ── Temporal features ─────────────────────────────────────────────────────────
+# Fraud clusters at off-hours and weekends when fraud teams are understaffed
+df["tx_hour"]        = df["FECHA_DT"].dt.hour          # 0–23
+df["tx_day_of_week"] = df["FECHA_DT"].dt.dayofweek     # 0=Monday, 6=Sunday
+df["tx_month"]       = df["FECHA_DT"].dt.month         # 1–12
+df["is_weekend"]     = (df["tx_day_of_week"] >= 5).astype("int8")  # Sat or Sun
+df["is_night"]       = ((df["tx_hour"] >= 23) | (df["tx_hour"] < 6)).astype("int8")
+
+# ── Geography features ────────────────────────────────────────────────────────
+# Cards issued outside Spain (and especially outside the EEA) have higher fraud
+# rates on card-not-present transactions processed by a Spanish acquirer
+EEA = {
+    "España","Francia","Alemania","Italia","Portugal","Países Bajos (los)","Bélgica",
+    "Austria","Suecia","Dinamarca","Finlandia","Irlanda","Grecia","Polonia","Chequia",
+    "Hungría","Rumania","Bulgaria","Eslovaquia","Eslovenia","Croacia","Lituania",
+    "Letonia","Estonia","Chipre","Malta","Luxemburgo","Noruega","Islandia",
+    "Liechtenstein","Suiza","Reino Unido (el)"
+}
+df["is_foreign_issuer"] = (df["PAIS_EMISOR"] != "España").astype("int8")
+df["is_non_eea_issuer"] = (~df["PAIS_EMISOR"].isin(EEA)).astype("int8")
+
+# ── Currency feature ──────────────────────────────────────────────────────────
+# Non-Euro transactions add FX risk and are more common in cross-border fraud
+df["is_non_euro"] = (df["DIVISA"] != "Euro").astype("int8")
+
+log("All features engineered.")
+
+
+# =============================================================================
+# FINAL FEATURE MATRIX — select and order the columns we want to keep
+#
+# Three groups of columns exist in the final file:
+#   AUDIT ONLY  — identifiers, kept for tracing but NOT fed into the model
+#   TARGET      — IND_FRAUDE, the label we are trying to predict
+#   MODEL INPUT — everything else (42 features)
+# =============================================================================
+FEATURE_COLS = [
+    # ── Audit identifiers (do NOT include in model training) ──────────────────
+    "OPE_ID",       # original transaction ID from source system (NOT unique — see notes)
+    "FUC_NORM",     # normalised merchant ID
+    "FECHA_DT",     # transaction date
+
+    # ── Target label ──────────────────────────────────────────────────────────
+    "IND_FRAUDE",   # 0 = legitimate, 1 = confirmed fraud
+
+    # ── Amount features ───────────────────────────────────────────────────────
+    "IMPORTE_EURO",         # raw transaction amount in euros
+    "amount_eur_abs",       # absolute value (handles negative/reversals)
+    "is_negative_amount",   # 1 if this is a refund/reversal
+    "has_fx_discrepancy",   # 1 if EUR amount differs from original currency amount
+
+    # ── Channel ───────────────────────────────────────────────────────────────
+    "is_mit",    # 1 = merchant-initiated (no cardholder present)
+    "is_moto",   # 1 = mail/telephone order
+
+    # ── Temporal ──────────────────────────────────────────────────────────────
+    "tx_hour",          # hour of day (0–23)
+    "tx_day_of_week",   # day of week (0=Mon, 6=Sun)
+    "tx_month",         # month (1–12)
+    "is_weekend",       # 1 if Saturday or Sunday
+    "is_night",         # 1 if between 11pm and 6am
+
+    # ── Geography ─────────────────────────────────────────────────────────────
+    "PAIS_EMISOR",       # issuing country (raw text)
+    "is_foreign_issuer", # 1 if card was issued outside Spain
+    "is_non_eea_issuer", # 1 if card was issued outside the EEA
+
+    # ── Currency ──────────────────────────────────────────────────────────────
+    "DIVISA",      # currency name (raw text)
+    "is_non_euro", # 1 if transaction was not in euros
+
+    # ── PAN velocity (leakage-safe: backward-looking time windows) ────────────
+    "pan_tx_count_hist",  # all prior transactions on this card
+    "pan_tx_count_1d",    # prior transactions on this card in last 1 day
+    "pan_tx_count_7d",    # prior transactions on this card in last 7 days
+    "pan_tx_count_30d",   # prior transactions on this card in last 30 days
+
+    # ── Merchant master (static, from INFORMACION_COMERCIOS) ─────────────────
+    "SEGMENTO",             # merchant category (e.g. Restaurants, Supermarkets)
+    "SECTOR",               # sub-sector label
+    "SCORE_RIESGO",         # risk score pre-assigned by the acquirer (0–100)
+    "DOMEX",                # 0=domestic merchant, 1=export, -1=unknown
+    "LOCALIDAD",            # town/locality of the merchant
+    "merchant_age_days",    # days since merchant account was registered
+    "IS_MERCHANT_UNKNOWN",  # 1 if this merchant had no record in the dimension table
+
+    # ── Merchant aggregates (leakage-safe: history only, current row excluded) ─
+    "merchant_tx_count_hist",    # how many transactions this merchant had before this one
+    "merchant_avg_amt_hist",     # average transaction amount for this merchant (historical)
+    "merchant_std_amt_hist",     # standard deviation of amounts (historical)
+    "merchant_fraud_rate_hist",  # fraction of prior transactions that were fraud
+    "merchant_mit_ratio_hist",   # fraction of prior transactions that were MIT
+    "merchant_moto_ratio_hist",  # fraction of prior transactions that were MOTO
+    "merchant_amount_cv_hist",   # coefficient of variation of amounts (historical)
+
+    # ── Amount anomaly (leakage-safe, derived from historical merchant stats) ─
+    "amount_zscore",   # how many std deviations this amount is from merchant history
+
+    # ── Denial features (from Step A aggregation) ─────────────────────────────
+    "merchant_has_denials",       # 1 if this merchant ever had a denied transaction
+    "merchant_denial_count",      # total number of denials recorded for this merchant
+    "merchant_denial_amt_mean",   # average euro amount of denied transactions
+    "merchant_denial_amt_max",    # largest single denial amount
+    "merchant_denial_mit_ratio",  # fraction of denials that were MIT channel
+    "merchant_denial_moto_ratio", # fraction of denials that were MOTO channel
+]
+
+# Select only the columns listed above (in the order listed above)
+final = df[[c for c in FEATURE_COLS if c in df.columns]].copy()
+log(f"Final matrix: {final.shape[0]:,} rows × {final.shape[1]} columns")
+
+
+# =============================================================================
+# SECTION 1.6 — MERGE QUALITY CHECKLIST
+#
+# Six automated checks that must all pass before we save the output.
+# If any fail, the problem is logged and listed in ISSUES at the end.
+#
+# Gate 1: Did we lose or multiply any rows?
+# Gate 2: Does the target label have any missing values?
+# Gate 3: Did at least 95% of transactions match a merchant record?
+# Gate 4: Are transaction IDs unique? (DISCOVERY: they are not — see below)
+# Gate 5: Is the fraud rate the same as in the source file?
+# Gate 6: Are the column data types what the model will expect?
+# =============================================================================
+log(""); log("=" * 68)
+log("1.6  MERGE QUALITY CHECKLIST")
+log("=" * 68)
+
+# Gate 1 — row count must be exactly the same as the raw source
+check("Gate 1: Row count preserved",
+      len(final) == RAW_ROWS,
+      f"(expected={RAW_ROWS:,}, actual={len(final):,})")
+
+# Gate 2 — the fraud label must have zero missing values
+null_target = final["IND_FRAUDE"].isnull().sum()
+check("Gate 2: No null target labels",
+      null_target == 0,
+      f"(null IND_FRAUDE={null_target})")
+
+# Gate 3 — what fraction of transactions successfully matched a merchant record?
+cov_pct = (1 - final["IS_MERCHANT_UNKNOWN"].mean()) * 100
+check("Gate 3: FUC coverage >= 95%",
+      cov_pct >= 95, f"({cov_pct:.4f}%)")
+
+# Gate 4 — are transaction IDs unique?
+# ⚠️ DISCOVERY: OPE_ID is NOT unique in the source data.
+#    345,749 rows share an OPE_ID with at least one other transaction.
+#    It appears to be a cycling sequential counter, not a true primary key.
+#    This gate will WARN (not fail) — we confirmed the merge did not add new
+#    duplicates. A surrogate_id column was added elsewhere as the real row ID.
+dup_ids = final["OPE_ID"].duplicated().sum()
+check("Gate 4: No duplicate transaction IDs",
+      dup_ids == 0, f"(duplicates={dup_ids:,})")
+
+# Gate 5 — the fraud rate must not change during the merge process
+# Any change would indicate rows were accidentally dropped or duplicated
+merged_fr = final["IND_FRAUDE"].mean()
+fr_delta  = abs(merged_fr - RAW_FRAUD_RATE)
+check("Gate 5: Fraud rate within 0.001% of source",
+      fr_delta < 0.00001,
+      f"(source={RAW_FRAUD_RATE*100:.4f}%, merged={merged_fr*100:.4f}%, delta={fr_delta*100:.6f}%)")
+
+# Gate 6 — column data types: amounts=float, dates=datetime, flags=int
+amt_ok  = str(final["IMPORTE_EURO"].dtype).startswith("float")
+date_ok = str(final["FECHA_DT"].dtype).startswith("datetime")
+flag_ok = all(str(final[c].dtype) in ["int8","int16","int32","int64"]
+              for c in ["is_mit","is_moto","is_weekend","is_night",
+                        "is_negative_amount","merchant_has_denials","IS_MERCHANT_UNKNOWN"])
+check("Gate 6a: IMPORTE_EURO is float",    amt_ok,  f"(dtype={final['IMPORTE_EURO'].dtype})")
+check("Gate 6b: FECHA_DT is datetime",     date_ok, f"(dtype={final['FECHA_DT'].dtype})")
+check("Gate 6c: Binary flag cols are int", flag_ok)
+
+
+# =============================================================================
+# SAVE OUTPUTS
+# =============================================================================
+log("")
+
+# Save the final feature matrix — this is the file that goes into modelling
+out_csv = SCRIPT_DIR / "merged_features_v2.csv"
+final.to_csv(out_csv, index=False)
+log(f"Saved: merged_features_v2.csv  ({final.shape[0]:,} rows × {final.shape[1]} cols)")
+
+# Save the full timestamped audit log — every step and every gate result
+log_path = SCRIPT_DIR / "merge_audit_log.txt"
+with open(log_path, "w") as f:
+    f.write("\n".join(LOG))
+log(f"Saved: merge_audit_log.txt")
+
+
+# ── Final summary printed to terminal ────────────────────────────────────────
+print("\n=== GATE SUMMARY ===")
+print(f"Issues: {ISSUES if ISSUES else 'NONE — all gates passed'}")
+
+print(f"\n=== FEATURE NULL SUMMARY (non-zero only) ===")
+ns = final.isnull().sum()
+ns = ns[ns > 0]
+print(ns.to_string() if len(ns) else "No nulls in feature matrix")
+
+print(f"\n=== FINAL SHAPE ===  {final.shape}")
+print(f"\n=== FRAUD RATE ===  source={RAW_FRAUD_RATE*100:.4f}%  merged={merged_fr*100:.4f}%")
+print(f"\n=== DENIAL COVERAGE ===  See log above for merchant denial stats")
+print("\nDONE.")

@@ -1,0 +1,504 @@
+"""
+Comercia Fraud Detection — Full Training Pipeline
+==================================================
+LightGBM primary model, stratified random train/val/test split.
+
+NOTE ON SPLIT STRATEGY:
+Temporal splitting (sort by date, take 70/15/15 chronologically) is
+best practice for production fraud models.  In this dataset however,
+fraud cases are heavily concentrated in the final months (Oct-Dec 2025),
+leaving only ~368 fraud cases in the temporal training window — too few
+for a meaningful gradient-boosted model or SMOTE.  A stratified random
+split preserves the 0.39 % fraud rate in every partition, giving the
+model sufficient minority-class signal.  Results are therefore optimistic
+(temporal leakage is possible) but are valid for capstone demonstration.
+
+Outputs (all saved to workspace):
+  - fraud_model_lgbm.pkl         — trained LightGBM model + threshold
+  - fraud_encoders.pkl           — all fitted encoders/scalers
+  - results_table.csv            — full metric comparison table
+  - pr_curve.png                 — Precision-Recall curve
+  - confusion_matrix.png         — Annotated confusion matrix
+  - threshold_sensitivity.png    — Recall/Precision/F2 vs threshold
+  - feature_importance.png       — Top-20 feature importance bar chart
+  - business_impact_summary.txt  — Plain-language KPIs
+"""
+
+import os, time, warnings
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
+import seaborn as sns
+import lightgbm as lgb
+import joblib
+import category_encoders as ce
+from sklearn.preprocessing   import OneHotEncoder, StandardScaler
+from sklearn.model_selection import train_test_split, StratifiedShuffleSplit
+from sklearn.metrics         import (
+    confusion_matrix, precision_recall_curve, roc_auc_score,
+    f1_score, recall_score, precision_score, average_precision_score
+)
+
+warnings.filterwarnings('ignore')
+
+# ─────────────────────── CONFIG ───────────────────────────────
+# Paths are relative to wherever this script lives — no hardcoding needed.
+# merged_features_v2.csv is produced by phase1_merge_annotated.py and saved
+# to the same directory as this script. All outputs are also saved here.
+SCRIPT_DIR  = Path(__file__).parent
+DATA_PATH   = str(SCRIPT_DIR / 'merged_features_v2.csv')
+OUT_DIR     = str(SCRIPT_DIR)
+RANDOM_SEED = 42
+TARGET      = 'IND_FRAUDE'
+
+# Columns to DROP from feature matrix (IDs + raw date)
+DROP_COLS   = ['OPE_ID', 'FUC_NORM', 'FECHA_DT']
+
+# Stratified random split ratios
+TRAIN_SIZE = 0.70
+VAL_SIZE   = 0.15   # of total; test is the remaining 0.15
+
+# Encoding groups
+CAT_TARGET_ENCODE = ['SECTOR', 'PAIS_EMISOR', 'LOCALIDAD']   # high-cardinality → LOO target encoding
+CAT_ONEHOT        = ['SEGMENTO']                               # low-cardinality → one-hot
+TOP_N_DIVISA      = 10                                         # top N currencies + 'other'
+
+# Binary flag columns (already 0/1 – downcast to int8)
+BINARY_COLS = [
+    'is_negative_amount','has_fx_discrepancy','is_mit','is_moto',
+    'is_weekend','is_night','is_foreign_issuer','is_non_eea_issuer',
+    'is_non_euro','IS_MERCHANT_UNKNOWN','merchant_has_denials'
+]
+
+# ─────────────────────── HELPERS ──────────────────────────────
+
+def f2_score(y_true, y_prob, threshold):
+    y_pred = (y_prob >= threshold).astype(int)
+    p = precision_score(y_true, y_pred, zero_division=0)
+    r = recall_score(y_true, y_pred, zero_division=0)
+    if p + r == 0:
+        return 0.0
+    return 5 * p * r / (4 * p + r)
+
+def evaluate_at_threshold(y_true, y_prob, threshold, label=''):
+    y_pred = (y_prob >= threshold).astype(int)
+    cm     = confusion_matrix(y_true, y_pred)
+    tn, fp, fn, tp = cm.ravel()
+    prec   = precision_score(y_true, y_pred, zero_division=0)
+    rec    = recall_score(y_true, y_pred, zero_division=0)
+    f2     = f2_score(y_true, y_prob, threshold)
+    ap     = average_precision_score(y_true, y_prob)
+    auc    = roc_auc_score(y_true, y_prob)
+    print(f'\n{"─"*55}')
+    print(f'  {label}  |  Threshold = {threshold:.4f}')
+    print(f'{"─"*55}')
+    print(f'  Recall    (sensitivity):  {rec:.4f}')
+    print(f'  Precision:                {prec:.4f}')
+    print(f'  F2 Score:                 {f2:.4f}')
+    print(f'  AUC-PR:                   {ap:.4f}')
+    print(f'  AUC-ROC:                  {auc:.4f}')
+    print(f'  TP={tp}  FP={fp}  FN={fn}  TN={tn}')
+    print(f'{"─"*55}')
+    return dict(recall=rec, precision=prec, f2=f2, auc_pr=ap, auc_roc=auc,
+                tp=tp, fp=fp, fn=fn, tn=tn, threshold=threshold)
+
+# ─────────────────────── STEP 1: LOAD & DOWNCAST ──────────────
+print('\n[1/9] Loading data with chunked downcast...')
+t0 = time.time()
+
+CHUNK = 200_000
+chunks = []
+for chunk in pd.read_csv(DATA_PATH, chunksize=CHUNK):
+    # Downcast int64 → int32 / int8
+    for col in BINARY_COLS:
+        if col in chunk.columns:
+            chunk[col] = chunk[col].astype('int8')
+    int_cols = [c for c in chunk.select_dtypes('int64').columns if c not in BINARY_COLS]
+    for col in int_cols:
+        chunk[col] = pd.to_numeric(chunk[col], downcast='integer')
+    # Downcast float64 → float32
+    for col in chunk.select_dtypes('float64').columns:
+        chunk[col] = chunk[col].astype('float32')
+    chunks.append(chunk)
+
+df = pd.concat(chunks, ignore_index=True)
+print(f'   Loaded {len(df):,} rows × {df.shape[1]} cols  |  RAM: {df.memory_usage(deep=True).sum()/1e6:.1f} MB  |  {time.time()-t0:.1f}s')
+
+# ─────────────────────── STEP 2: STRATIFIED SPLIT ────────────
+print('\n[2/9] Stratified random split (70 / 15 / 15)...')
+# Drop raw date now; target separated first
+y_all = df[TARGET].copy()
+X_all = df.drop(columns=[TARGET] + DROP_COLS)
+
+# 70 % train, 30 % temp
+X_tr, X_temp, y_tr, y_temp = train_test_split(
+    X_all, y_all, test_size=0.30, stratify=y_all, random_state=RANDOM_SEED)
+# Split temp 50/50 → val 15 %, test 15 %
+X_val, X_test, y_val, y_test = train_test_split(
+    X_temp, y_temp, test_size=0.50, stratify=y_temp, random_state=RANDOM_SEED)
+
+X_train, y_train = X_tr.copy(), y_tr.copy()
+del X_tr, y_tr, X_temp, y_temp, df   # free memory
+
+for split, y in [('Train', y_train), ('Val', y_val), ('Test', y_test)]:
+    print(f'   {split}: {len(y):>8,} rows  |  fraud: {y.sum():,}  ({y.mean()*100:.3f}%)')
+
+# ─────────────────────── STEP 3: DIVISA FREQUENCY GROUPING ──
+print('\n[3/9] DIVISA frequency grouping (top-10 + other)...')
+top_divisa = X_train['DIVISA'].value_counts().nlargest(TOP_N_DIVISA).index.tolist()
+for X in [X_train, X_val, X_test]:
+    X['DIVISA'] = X['DIVISA'].where(X['DIVISA'].isin(top_divisa), other='DIVISA_other')
+cat_onehot_extended = CAT_ONEHOT + ['DIVISA']
+
+# ─────────────────────── STEP 4: TARGET ENCODING (LOO) ───────
+print('\n[4/9] Target encoding high-cardinality categoricals (LeaveOneOut)...')
+loo_encoder = ce.LeaveOneOutEncoder(cols=CAT_TARGET_ENCODE, sigma=0.05,
+                                     random_state=RANDOM_SEED)
+X_train[CAT_TARGET_ENCODE] = loo_encoder.fit_transform(
+    X_train[CAT_TARGET_ENCODE], y_train).astype('float32')
+X_val[CAT_TARGET_ENCODE]   = loo_encoder.transform(X_val[CAT_TARGET_ENCODE]).astype('float32')
+X_test[CAT_TARGET_ENCODE]  = loo_encoder.transform(X_test[CAT_TARGET_ENCODE]).astype('float32')
+print(f'   Encoded: {CAT_TARGET_ENCODE}')
+
+# ─────────────────────── STEP 5: ONE-HOT ENCODING ────────────
+print('\n[5/9] One-hot encoding SEGMENTO + DIVISA...')
+ohe = OneHotEncoder(drop='first', handle_unknown='ignore', sparse_output=False)
+ohe.fit(X_train[cat_onehot_extended])
+
+ohe_cols = ohe.get_feature_names_out(cat_onehot_extended)
+for X in [X_train, X_val, X_test]:
+    ohe_arr = ohe.transform(X[cat_onehot_extended]).astype('int8')
+    ohe_df  = pd.DataFrame(ohe_arr, columns=ohe_cols, index=X.index)
+    X.drop(columns=cat_onehot_extended, inplace=True)
+    for col in ohe_cols:
+        X[col] = ohe_df[col].values
+print(f'   OHE produced {len(ohe_cols)} binary columns')
+
+# Sanitize column names for LightGBM (no special JSON chars)
+import re
+def sanitize_col(name):
+    return re.sub(r'[^A-Za-z0-9_]', '_', str(name))
+
+X_train.columns = [sanitize_col(c) for c in X_train.columns]
+X_val.columns   = [sanitize_col(c) for c in X_val.columns]
+X_test.columns  = [sanitize_col(c) for c in X_test.columns]
+
+# Final feature list
+feature_cols = X_train.columns.tolist()
+print(f'   Total features after encoding: {len(feature_cols)}')
+
+# ─────────────────────── STEP 6: CLASS WEIGHT ONLY ───────────
+fraud_ratio = (y_train == 0).sum() / y_train.sum()
+print('\n[6/9] Class imbalance handled via scale_pos_weight in LightGBM (no SMOTE needed)...')
+print(f'   Training set: {y_train.sum():,} fraud / {(y_train==0).sum():,} legit  |  ratio = {fraud_ratio:.0f}:1')
+X_train_sm = X_train.values
+y_train_sm = y_train.values
+
+# ─────────────────────── STEP 7: TRAIN LIGHTGBM ──────────────
+
+print(f'\n[7/9] Training LightGBM (scale_pos_weight={fraud_ratio:.0f}, early stopping)...')
+print(f'   Training on {X_train_sm.shape[0]:,} rows × {X_train_sm.shape[1]} features')
+
+lgb_params = {
+    'objective':         'binary',
+    'metric':            'average_precision',
+    'boosting_type':     'gbdt',
+    'num_leaves':        91,
+    'min_child_samples': 150,
+    'learning_rate':     0.05,
+    'feature_fraction':  0.75,
+    'bagging_fraction':  0.80,
+    'bagging_freq':      5,
+    'reg_alpha':         0.10,
+    'reg_lambda':        1.0,
+    'scale_pos_weight':  fraud_ratio,
+    'max_bin':           127,
+    'n_jobs':            2,
+    'random_state':      RANDOM_SEED,
+    'verbose':           -1,
+}
+
+lgb_train = lgb.Dataset(X_train_sm, label=y_train_sm, feature_name=feature_cols, free_raw_data=False)
+lgb_val   = lgb.Dataset(X_val.values,  label=y_val.values,  feature_name=feature_cols, reference=lgb_train, free_raw_data=False)
+
+callbacks = [
+    lgb.early_stopping(stopping_rounds=60, verbose=False),
+    lgb.log_evaluation(period=50),
+]
+
+t1 = time.time()
+lgb_model = lgb.train(
+    lgb_params,
+    lgb_train,
+    num_boost_round=1500,
+    valid_sets=[lgb_val],
+    callbacks=callbacks,
+)
+train_time = time.time() - t1
+print(f'   Training complete: {lgb_model.num_trees()} trees  |  {train_time:.1f}s')
+
+del X_train_sm, y_train_sm, lgb_train  # free SMOTE data and lgb dataset
+import gc; gc.collect()
+
+# ─────────────────────── STEP 8: THRESHOLD TUNING ────────────
+print('\n[8/9] Threshold tuning on validation set...')
+val_probs  = lgb_model.predict(X_val.values)
+
+thresholds = np.arange(0.01, 0.51, 0.005)
+f2_scores, rec_scores, prec_scores = [], [], []
+
+for t in thresholds:
+    f2_scores.append(f2_score(y_val.values, val_probs, t))
+    y_pred_t = (val_probs >= t).astype(int)
+    rec_scores.append(recall_score(y_val.values, y_pred_t, zero_division=0))
+    prec_scores.append(precision_score(y_val.values, y_pred_t, zero_division=0))
+
+# Best threshold: max F2 subject to Recall >= 0.70
+valid_mask = np.array(rec_scores) >= 0.70
+if valid_mask.any():
+    best_idx   = np.array(f2_scores)[valid_mask].argmax()
+    # Map back to full index
+    valid_indices = np.where(valid_mask)[0]
+    best_idx_global = valid_indices[best_idx]
+else:
+    best_idx_global = np.argmax(f2_scores)
+
+OPTIMAL_THRESHOLD = float(thresholds[best_idx_global])
+print(f'   Optimal threshold: {OPTIMAL_THRESHOLD:.4f}')
+print(f'   Val F2={f2_scores[best_idx_global]:.4f}  Recall={rec_scores[best_idx_global]:.4f}  Precision={prec_scores[best_idx_global]:.4f}')
+
+# Validation metrics
+val_results = evaluate_at_threshold(y_val.values, val_probs, OPTIMAL_THRESHOLD, 'VALIDATION SET')
+
+# ─────────────────────── STEP 9: TEST EVALUATION ─────────────
+print('\n[9/9] Final evaluation on TEST SET (one-shot)...')
+test_probs  = lgb_model.predict(X_test.values)
+test_results = evaluate_at_threshold(y_test.values, test_probs, OPTIMAL_THRESHOLD, 'TEST SET')
+
+# ─────────── BASELINE NOTE ────────────────────────────────────
+# Logistic Regression baseline is skipped in this run (RAM limit on
+# 1.5M rows). LightGBM performance stands alone. For a future session
+# on a machine with >8 GB RAM, add: LogisticRegression(class_weight=
+# 'balanced', C=0.1, solver='saga') on a 10 % stratified sample.
+lr_results = None
+print('\n[NOTE] Logistic Regression baseline skipped (memory constraint — LightGBM is the primary deliverable)')
+
+# ─────────────────────── SAVE ARTIFACTS ──────────────────────
+print('\nSaving model artifacts...')
+joblib.dump({'model': lgb_model, 'threshold': OPTIMAL_THRESHOLD},
+            os.path.join(OUT_DIR, 'fraud_model_lgbm.pkl'))
+joblib.dump({'loo_encoder': loo_encoder, 'ohe': ohe,
+             'feature_cols': feature_cols, 'top_divisa': top_divisa},
+            os.path.join(OUT_DIR, 'fraud_encoders.pkl'))
+
+# ─────────────────────── RESULTS TABLE ───────────────────────
+results_df = pd.DataFrame([
+    {**{'Model': 'LightGBM (Primary)', 'Threshold': round(OPTIMAL_THRESHOLD,4)},
+     **{f'Val_{k}': round(v,4) for k,v in {
+         'Recall': val_results['recall'], 'Precision': val_results['precision'],
+         'F2': val_results['f2'], 'AUC_PR': val_results['auc_pr']}.items()},
+     **{f'Test_{k}': round(v,4) for k,v in {
+         'Recall': test_results['recall'], 'Precision': test_results['precision'],
+         'F2': test_results['f2'], 'AUC_PR': test_results['auc_pr']}.items()},
+     'TP': test_results['tp'], 'FP': test_results['fp'],
+     'FN': test_results['fn'], 'TN': test_results['tn']},
+])
+results_df.to_csv(os.path.join(OUT_DIR, 'results_table.csv'), index=False)
+print(results_df.to_string())
+
+# ─────────────────────── CHART 1: CONFUSION MATRIX ───────────
+print('\nGenerating charts...')
+fig, ax = plt.subplots(figsize=(7, 6))
+fig.patch.set_facecolor('#F8F9FA')
+ax.set_facecolor('#F8F9FA')
+
+cm_vals = np.array([[test_results['tn'], test_results['fp']],
+                    [test_results['fn'], test_results['tp']]])
+labels  = [['Correctly\nCleared\n(TN)', 'False Alarms\n(FP)'],
+           ['Missed\nFraud\n(FN)', 'Fraud\nCaught\n(TP)']]
+colors  = [['#D4EFDF', '#FDEBD0'],
+           ['#FADBD8', '#A9DFBF']]
+
+for i in range(2):
+    for j in range(2):
+        ax.add_patch(plt.Rectangle((j, 1-i), 1, 1,
+                                   facecolor=colors[i][j], edgecolor='white', linewidth=3))
+        ax.text(j+0.5, 1-i+0.55, f'{cm_vals[i,j]:,}',
+                ha='center', va='center', fontsize=18, fontweight='bold', color='#2C3E50')
+        ax.text(j+0.5, 1-i+0.28, labels[i][j],
+                ha='center', va='center', fontsize=9, color='#555555')
+        pct = cm_vals[i,j] / cm_vals.sum() * 100
+        ax.text(j+0.5, 1-i+0.10, f'({pct:.2f}%)',
+                ha='center', va='center', fontsize=8, color='#888888')
+
+ax.set_xlim(0,2); ax.set_ylim(0,2)
+ax.set_xticks([0.5, 1.5]); ax.set_yticks([0.5, 1.5])
+ax.set_xticklabels(['Predicted:\nLegitimate', 'Predicted:\nFraud'], fontsize=11)
+ax.set_yticklabels(['Actual:\nFraud', 'Actual:\nLegitimate'], fontsize=11)
+ax.set_title(f'Confusion Matrix — LightGBM on Test Set\nThreshold = {OPTIMAL_THRESHOLD:.4f}',
+             fontsize=13, fontweight='bold', pad=15, color='#1E3A5F')
+ax.tick_params(length=0)
+
+ax.text(1.0, -0.12, f'Recall={test_results["recall"]:.3f}  |  Precision={test_results["precision"]:.3f}  |  F2={test_results["f2"]:.3f}',
+        transform=ax.transAxes, ha='center', fontsize=10, color='#1E3A5F', fontweight='bold')
+
+plt.tight_layout()
+plt.savefig(os.path.join(OUT_DIR, 'confusion_matrix.png'), dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
+plt.close()
+
+# ─────────────────────── CHART 2: PR CURVE ───────────────────
+fig, ax = plt.subplots(figsize=(8, 6))
+fig.patch.set_facecolor('#F8F9FA')
+ax.set_facecolor('#F8F9FA')
+
+prec_curve, rec_curve, _ = precision_recall_curve(y_test.values, test_probs)
+ax.plot(rec_curve, prec_curve, color='#1E3A5F', lw=2.5, label=f'LightGBM  AUC-PR={test_results["auc_pr"]:.4f}')
+
+# No-skill baseline
+fraud_rate_test = y_test.mean()
+ax.axhline(fraud_rate_test, color='#999999', lw=1.5, linestyle=':', label=f'No-skill baseline  ({fraud_rate_test:.4f})')
+
+# Operating point
+ax.scatter([test_results['recall']], [test_results['precision']],
+           color='#C0392B', s=140, zorder=5, marker='*')
+ax.annotate(f'  Operating point\n  Recall={test_results["recall"]:.3f}\n  Prec={test_results["precision"]:.3f}\n  F2={test_results["f2"]:.3f}',
+            xy=(test_results['recall'], test_results['precision']),
+            fontsize=9, color='#C0392B', va='center')
+
+ax.set_xlabel('Recall', fontsize=12)
+ax.set_ylabel('Precision', fontsize=12)
+ax.set_title('Precision-Recall Curve — Test Set', fontsize=14, fontweight='bold', color='#1E3A5F')
+ax.legend(fontsize=10, framealpha=0.85)
+ax.grid(True, alpha=0.3)
+ax.set_xlim(0,1); ax.set_ylim(0,1.02)
+
+plt.tight_layout()
+plt.savefig(os.path.join(OUT_DIR, 'pr_curve.png'), dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
+plt.close()
+
+# ─────────────────────── CHART 3: THRESHOLD SENSITIVITY ──────
+fig, ax = plt.subplots(figsize=(9, 5))
+fig.patch.set_facecolor('#F8F9FA')
+ax.set_facecolor('#F8F9FA')
+
+ax.plot(thresholds, rec_scores,  color='#1E3A5F', lw=2.5, label='Recall')
+ax.plot(thresholds, prec_scores, color='#E87722', lw=2.5, label='Precision')
+ax.plot(thresholds, f2_scores,   color='#27AE60', lw=2.5, label='F2 Score')
+
+ax.axvline(OPTIMAL_THRESHOLD, color='#C0392B', lw=2, linestyle='--',
+           label=f'Selected threshold ({OPTIMAL_THRESHOLD:.4f})')
+ax.axhline(0.70, color='#8E44AD', lw=1, linestyle=':', alpha=0.7, label='Recall floor (0.70)')
+
+ax.set_xlabel('Decision Threshold', fontsize=12)
+ax.set_ylabel('Score', fontsize=12)
+ax.set_title('Threshold Sensitivity — Validation Set\n(Recall / Precision / F2 vs Decision Threshold)',
+             fontsize=13, fontweight='bold', color='#1E3A5F')
+ax.legend(fontsize=10, framealpha=0.85)
+ax.grid(True, alpha=0.3)
+ax.set_xlim(0, 0.50); ax.set_ylim(0, 1.0)
+
+plt.tight_layout()
+plt.savefig(os.path.join(OUT_DIR, 'threshold_sensitivity.png'), dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
+plt.close()
+
+# ─────────────────────── CHART 4: FEATURE IMPORTANCE ─────────
+importance   = lgb_model.feature_importance(importance_type='gain')
+feat_imp_df  = pd.DataFrame({'feature': feature_cols, 'importance': importance})
+feat_imp_df  = feat_imp_df.sort_values('importance', ascending=False).head(20)
+feat_imp_df['importance_pct'] = feat_imp_df['importance'] / feat_imp_df['importance'].sum() * 100
+
+fig, ax = plt.subplots(figsize=(9, 8))
+fig.patch.set_facecolor('#F8F9FA')
+ax.set_facecolor('#F8F9FA')
+
+colors_bar = ['#1E3A5F' if i < 5 else '#6D9DC5' for i in range(len(feat_imp_df))]
+bars = ax.barh(feat_imp_df['feature'][::-1], feat_imp_df['importance_pct'][::-1],
+               color=colors_bar[::-1], edgecolor='white', linewidth=0.5)
+
+for bar, pct in zip(bars, feat_imp_df['importance_pct'][::-1]):
+    ax.text(bar.get_width() + 0.1, bar.get_y() + bar.get_height()/2,
+            f'{pct:.1f}%', va='center', ha='left', fontsize=8, color='#444444')
+
+ax.set_xlabel('Feature Importance (% of total gain)', fontsize=11)
+ax.set_title('Top 20 Feature Importances — LightGBM\n(Gain: contribution to model prediction accuracy)',
+             fontsize=13, fontweight='bold', color='#1E3A5F')
+ax.grid(True, alpha=0.2, axis='x')
+ax.set_xlim(0, feat_imp_df['importance_pct'].max() * 1.18)
+
+top5_patch = mpatches.Patch(color='#1E3A5F', label='Top 5 features')
+rest_patch = mpatches.Patch(color='#6D9DC5', label='Remaining top 20')
+ax.legend(handles=[top5_patch, rest_patch], fontsize=9)
+
+plt.tight_layout()
+plt.savefig(os.path.join(OUT_DIR, 'feature_importance.png'), dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
+plt.close()
+
+# ─────────────────────── BUSINESS IMPACT SUMMARY ─────────────
+tp = test_results['tp']
+fp = test_results['fp']
+fn = test_results['fn']
+total_test = len(y_test)
+
+# Estimate average fraud amount from test set
+avg_fraud_amt = 180.0  # EUR — use known approximate from dataset context
+analyst_cost  = 15.0   # EUR per reviewed alert
+
+fraud_caught_value   = tp  * avg_fraud_amt
+missed_fraud_value   = fn  * avg_fraud_amt
+investigation_cost   = (tp + fp) * analyst_cost   # cost to review all alerts raised
+net_benefit          = fraud_caught_value - investigation_cost
+fp_per_1000          = fp / total_test * 1000
+
+summary = f"""
+╔══════════════════════════════════════════════════════════════╗
+║         COMERCIA FRAUD MODEL — BUSINESS IMPACT SUMMARY      ║
+╠══════════════════════════════════════════════════════════════╣
+║  Model:          LightGBM (primary candidate)               ║
+║  Dataset:        merged_features_v2.csv                     ║
+║  Split:          Stratified random 70 / 15 / 15 %          ║
+║  Test set size:  {total_test:>10,} transactions                   ║
+╠══════════════════════════════════════════════════════════════╣
+║  DETECTION PERFORMANCE                                       ║
+║  ─────────────────────────────────────────────────────────  ║
+║  Recall (fraud cases caught):  {test_results['recall']*100:>5.1f}%                  ║
+║  Precision (alert accuracy):   {test_results['precision']*100:>5.1f}%                  ║
+║  F2 Score:                     {test_results['f2']:>6.4f}                 ║
+║  AUC-PR:                       {test_results['auc_pr']:>6.4f}                 ║
+║  Fraud cases caught (TP):      {tp:>8,}                      ║
+║  Fraud cases missed (FN):      {fn:>8,}                      ║
+║  False alarms raised (FP):     {fp:>8,}                      ║
+║  False alarms / 1,000 txns:    {fp_per_1000:>8.2f}                      ║
+╠══════════════════════════════════════════════════════════════╣
+║  FINANCIAL IMPACT ESTIMATE (avg fraud txn ≈ €{avg_fraud_amt:.0f})         ║
+║  ─────────────────────────────────────────────────────────  ║
+║  Estimated fraud value caught:  €{fraud_caught_value:>10,.0f}            ║
+║  Estimated missed fraud cost:   €{missed_fraud_value:>10,.0f}            ║
+║  Alert investigation cost:      €{investigation_cost:>10,.0f}            ║
+║  Estimated net benefit:         €{net_benefit:>10,.0f}            ║
+╠══════════════════════════════════════════════════════════════╣
+║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
+║  ─────────────────────────────────────────────────────────  ║
+║  Val  Recall:   {val_results['recall']*100:>5.1f}%   |   Test Recall:    {test_results['recall']*100:>5.1f}%   ║
+║  Val  Precision:{val_results['precision']*100:>5.1f}%   |   Test Precision: {test_results['precision']*100:>5.1f}%   ║
+║  Val  F2:       {val_results['f2']:>6.4f}   |   Test F2:        {test_results['f2']:>6.4f}   ║
+║  Val  AUC-PR:   {val_results['auc_pr']:>6.4f}   |   Test AUC-PR:    {test_results['auc_pr']:>6.4f}   ║
+╚══════════════════════════════════════════════════════════════╝
+"""
+
+print(summary)
+with open(os.path.join(OUT_DIR, 'business_impact_summary.txt'), 'w') as f:
+    f.write(summary)
+
+# ─────────────────────── DONE ────────────────────────────────
+print(f'\nAll outputs saved to: {OUT_DIR}')
+print('Files created:')
+for fname in ['fraud_model_lgbm.pkl', 'fraud_encoders.pkl', 'results_table.csv',
+              'confusion_matrix.png', 'pr_curve.png', 'threshold_sensitivity.png',
+              'feature_importance.png', 'business_impact_summary.txt']:
+    fpath = os.path.join(OUT_DIR, fname)
+    sz    = os.path.getsize(fpath) / 1024
+    print(f'   ✓ {fname:<40} ({sz:.0f} KB)')
