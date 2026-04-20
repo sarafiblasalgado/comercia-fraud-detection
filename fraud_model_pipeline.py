@@ -611,11 +611,12 @@ summary = f"""
 ║  Alert investigation cost:      €{investigation_cost:>10,.0f}            ║
 ║  Estimated net benefit:         €{net_benefit:>10,.0f}            ║
 ╠══════════════════════════════════════════════════════════════╣
-║  TOP-K ALERT RANKING (analyst capacity operating points)    ║
+║  TOP-K ALERT RANKING — FINANCIAL IMPACT PER OPERATING POINT ║
+║  (avg fraud €{avg_fraud_amt:.0f}  |  €{analyst_cost:.0f} per alert reviewed)                   ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  K alerts   Precision@K   Recall@K   Fraud caught   Lift   ║
+║   K    Prec   Rec  Fraud  Val caught  Review cost  Net €   ║
 ║  ─────────────────────────────────────────────────────────  ║
-{"".join(f"║  {r['K']:<9,}  {r['precision']:>10.1%}   {r['recall']:>8.1%}   {r['fraud_caught']:>11,}   {r['lift']:>5.1f}x  ║{chr(10)}" for r in op_rows)}╠══════════════════════════════════════════════════════════════╣
+{"".join(f"║  {r['K']:<5,}  {r['precision']:>4.0%}  {r['recall']:>4.0%}  {r['fraud_caught']:>5,}  €{r['fraud_caught']*avg_fraud_amt:>9,.0f}   €{r['K']*analyst_cost:>8,.0f}  €{r['fraud_caught']*avg_fraud_amt - r['K']*analyst_cost:>7,.0f}  ║{chr(10)}" for r in op_rows)}╠══════════════════════════════════════════════════════════════╣
 ║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Val  Recall:   {val_results['recall']*100:>5.1f}%   |   Test Recall:    {test_results['recall']*100:>5.1f}%   ║
