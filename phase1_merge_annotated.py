@@ -43,8 +43,10 @@ warnings.filterwarnings("ignore")
 # DATA_DIR   = the data/ subfolder next to this script (Code/data/)
 # SEP        = semicolon delimiter (Spanish CSV convention, not comma)
 # ENC        = utf-8-sig handles the invisible BOM byte at the start of these files
-SCRIPT_DIR = Path(__file__).parent
-DATA_DIR   = SCRIPT_DIR / "data"
+SCRIPT_DIR  = Path(__file__).parent
+DATA_DIR    = SCRIPT_DIR / "data"
+OUT_FEAT    = SCRIPT_DIR / "outputs" / "features"
+OUT_FEAT.mkdir(parents=True, exist_ok=True)
 SEP  = ";"
 ENC  = "utf-8-sig"
 
@@ -84,14 +86,33 @@ log("=" * 68)
 # low_memory=False — prevents pandas from guessing column types mid-file
 # =============================================================================
 log("Loading tables …")
-ops   = pd.read_csv(DATA_DIR / "OPERACIONES__MIT_y_MOTO.csv",          sep=SEP, encoding=ENC, low_memory=False)
-deny  = pd.read_csv(DATA_DIR / "OPERACIONES_DENEGADAS_MIT_y_MOTO.csv", sep=SEP, encoding=ENC, low_memory=False)
-merch = pd.read_csv(DATA_DIR / "INFORMACION_COMERCIOS.csv",            sep=SEP, encoding=ENC, low_memory=False)
+ops   = pd.read_csv(DATA_DIR / "OPERACIONES__MIT_y_MOTO.csv", sep=SEP, encoding=ENC, low_memory=False)
+
+# Denial table: concatenate the two larger split files if available, otherwise
+# fall back to the original single file.  The splits have extra columns
+# (CODIGO_DENEG, MARCA_TARJETA, etc.) that are simply ignored — only the
+# columns shared with the original schema are used downstream.
+DENY_COLS = ["OPD_ID", "FUC", "FECHA", "PAIS_EMISOR", "BANCO_EMISOR",
+             "IMPORTE_EURO", "PAN", "IND_MIT", "IND_MOTO"]
+deny_parts = [DATA_DIR / "OPERACIONES_DENEGADAS_MIT_y_MOTO_1.csv",
+              DATA_DIR / "OPERACIONES_DENEGADAS_MIT_y_MOTO_2.csv"]
+if all(p.exists() for p in deny_parts):
+    deny = pd.concat([
+        pd.read_csv(p, sep=SEP, encoding=ENC, low_memory=False, usecols=DENY_COLS)
+        for p in deny_parts
+    ], ignore_index=True)
+    log(f"Denial table: loaded and concatenated 2 split files → {len(deny):,} rows")
+else:
+    deny = pd.read_csv(DATA_DIR / "OPERACIONES_DENEGADAS_MIT_y_MOTO.csv",
+                       sep=SEP, encoding=ENC, low_memory=False)
+    log(f"Denial table: loaded single file → {len(deny):,} rows")
+
+merch = pd.read_csv(DATA_DIR / "INFORMACION_COMERCIOS.csv", sep=SEP, encoding=ENC, low_memory=False)
 
 # Save the original row count and fraud rate now, before any transformations.
 # We'll use these at the end to confirm the merge didn't accidentally change them.
-RAW_ROWS       = len(ops)             # should be 1,750,432
-RAW_FRAUD_RATE = ops["IND_FRAUDE"].mean()  # should be ~0.3491%
+RAW_ROWS       = len(ops)
+RAW_FRAUD_RATE = ops["IND_FRAUDE"].mean()
 log(f"ops={RAW_ROWS:,}  deny={len(deny):,}  merch={len(merch):,}  fraud_rate={RAW_FRAUD_RATE*100:.4f}%")
 
 
@@ -628,12 +649,12 @@ check("Gate 6c: Binary flag cols are int", flag_ok)
 log("")
 
 # Save the final feature matrix — this is the file that goes into modelling
-out_csv = SCRIPT_DIR / "merged_features_v2.csv"
+out_csv = OUT_FEAT / "merged_features_v2.csv"
 final.to_csv(out_csv, index=False)
-log(f"Saved: merged_features_v2.csv  ({final.shape[0]:,} rows × {final.shape[1]} cols)")
+log(f"Saved: outputs/features/merged_features_v2.csv  ({final.shape[0]:,} rows × {final.shape[1]} cols)")
 
 # Save the full timestamped audit log — every step and every gate result
-log_path = SCRIPT_DIR / "merge_audit_log.txt"
+log_path = OUT_FEAT / "merge_audit_log.txt"
 with open(log_path, "w") as f:
     f.write("\n".join(LOG))
 log(f"Saved: merge_audit_log.txt")

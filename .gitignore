@@ -1,0 +1,21 @@
+# macOS
+.DS_Store
+
+# Raw data files (too large for git)
+raw/
+
+# Large generated files
+outputs/features/merged_features_v2.csv
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Env files
+.env

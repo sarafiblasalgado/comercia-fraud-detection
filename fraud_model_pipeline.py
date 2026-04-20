@@ -50,8 +50,13 @@ warnings.filterwarnings('ignore')
 # merged_features_v2.csv is produced by phase1_merge_annotated.py and saved
 # to the same directory as this script. All outputs are also saved here.
 SCRIPT_DIR  = Path(__file__).parent
-DATA_PATH   = str(SCRIPT_DIR / 'merged_features_v2.csv')
-OUT_DIR     = str(SCRIPT_DIR)
+DATA_PATH   = str(SCRIPT_DIR / 'outputs' / 'features' / 'merged_features_v2.csv')
+OUT_MODELS  = SCRIPT_DIR / 'outputs' / 'models'
+OUT_CHARTS  = SCRIPT_DIR / 'outputs' / 'charts' / 'lgbm'
+OUT_RESULTS = SCRIPT_DIR / 'outputs' / 'results'
+for _d in (OUT_MODELS, OUT_CHARTS, OUT_RESULTS):
+    _d.mkdir(parents=True, exist_ok=True)
+OUT_DIR     = str(SCRIPT_DIR / 'outputs')
 RANDOM_SEED = 42
 TARGET      = 'IND_FRAUDE'
 
@@ -290,10 +295,10 @@ print('\n[NOTE] Logistic Regression baseline skipped (memory constraint — Ligh
 # ─────────────────────── SAVE ARTIFACTS ──────────────────────
 print('\nSaving model artifacts...')
 joblib.dump({'model': lgb_model, 'threshold': OPTIMAL_THRESHOLD},
-            os.path.join(OUT_DIR, 'fraud_model_lgbm.pkl'))
+            OUT_MODELS / 'fraud_model_lgbm.pkl')
 joblib.dump({'loo_encoder': loo_encoder, 'ohe': ohe,
              'feature_cols': feature_cols, 'top_divisa': top_divisa},
-            os.path.join(OUT_DIR, 'fraud_encoders.pkl'))
+            OUT_MODELS / 'fraud_encoders.pkl')
 
 # ─────────────────────── RESULTS TABLE ───────────────────────
 results_df = pd.DataFrame([
@@ -307,7 +312,7 @@ results_df = pd.DataFrame([
      'TP': test_results['tp'], 'FP': test_results['fp'],
      'FN': test_results['fn'], 'TN': test_results['tn']},
 ])
-results_df.to_csv(os.path.join(OUT_DIR, 'results_table.csv'), index=False)
+results_df.to_csv(OUT_RESULTS / 'results_table.csv', index=False)
 print(results_df.to_string())
 
 # ─────────────────────── CHART 1: CONFUSION MATRIX ───────────
@@ -347,7 +352,7 @@ ax.text(1.0, -0.12, f'Recall={test_results["recall"]:.3f}  |  Precision={test_re
         transform=ax.transAxes, ha='center', fontsize=10, color='#1E3A5F', fontweight='bold')
 
 plt.tight_layout()
-plt.savefig(os.path.join(OUT_DIR, 'confusion_matrix.png'), dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
+plt.savefig(OUT_CHARTS / 'confusion_matrix.png', dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
 plt.close()
 
 # ─────────────────────── CHART 2: PR CURVE ───────────────────
@@ -377,7 +382,7 @@ ax.grid(True, alpha=0.3)
 ax.set_xlim(0,1); ax.set_ylim(0,1.02)
 
 plt.tight_layout()
-plt.savefig(os.path.join(OUT_DIR, 'pr_curve.png'), dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
+plt.savefig(OUT_CHARTS / 'pr_curve.png', dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
 plt.close()
 
 # ─────────────────────── CHART 3: THRESHOLD SENSITIVITY ──────
@@ -402,7 +407,7 @@ ax.grid(True, alpha=0.3)
 ax.set_xlim(0, 0.50); ax.set_ylim(0, 1.0)
 
 plt.tight_layout()
-plt.savefig(os.path.join(OUT_DIR, 'threshold_sensitivity.png'), dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
+plt.savefig(OUT_CHARTS / 'threshold_sensitivity.png', dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
 plt.close()
 
 # ─────────────────────── CHART 4: FEATURE IMPORTANCE ─────────
@@ -434,7 +439,7 @@ rest_patch = mpatches.Patch(color='#6D9DC5', label='Remaining top 20')
 ax.legend(handles=[top5_patch, rest_patch], fontsize=9)
 
 plt.tight_layout()
-plt.savefig(os.path.join(OUT_DIR, 'feature_importance.png'), dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
+plt.savefig(OUT_CHARTS / 'feature_importance.png', dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
 plt.close()
 
 # ─────────────────────── BUSINESS IMPACT SUMMARY ─────────────
@@ -490,15 +495,17 @@ summary = f"""
 """
 
 print(summary)
-with open(os.path.join(OUT_DIR, 'business_impact_summary.txt'), 'w') as f:
+with open(OUT_RESULTS / 'business_impact_summary.txt', 'w') as f:
     f.write(summary)
 
 # ─────────────────────── DONE ────────────────────────────────
-print(f'\nAll outputs saved to: {OUT_DIR}')
+print(f'\nOutputs saved to outputs/{{models,charts/lgbm,results}}/')
 print('Files created:')
-for fname in ['fraud_model_lgbm.pkl', 'fraud_encoders.pkl', 'results_table.csv',
-              'confusion_matrix.png', 'pr_curve.png', 'threshold_sensitivity.png',
-              'feature_importance.png', 'business_impact_summary.txt']:
-    fpath = os.path.join(OUT_DIR, fname)
+for fpath in [
+    OUT_MODELS  / 'fraud_model_lgbm.pkl', OUT_MODELS  / 'fraud_encoders.pkl',
+    OUT_RESULTS / 'results_table.csv',    OUT_RESULTS / 'business_impact_summary.txt',
+    OUT_CHARTS  / 'confusion_matrix.png', OUT_CHARTS  / 'pr_curve.png',
+    OUT_CHARTS  / 'threshold_sensitivity.png', OUT_CHARTS / 'feature_importance.png',
+]:
     sz    = os.path.getsize(fpath) / 1024
-    print(f'   ✓ {fname:<40} ({sz:.0f} KB)')
+    print(f'   ✓ {fpath.name:<40} ({sz:.0f} KB)')

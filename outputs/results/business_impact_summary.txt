@@ -1,0 +1,34 @@
+
+╔══════════════════════════════════════════════════════════════╗
+║         COMERCIA FRAUD MODEL — BUSINESS IMPACT SUMMARY      ║
+╠══════════════════════════════════════════════════════════════╣
+║  Model:          LightGBM (primary candidate)               ║
+║  Dataset:        merged_features_v2.csv                     ║
+║  Split:          Stratified random 70 / 15 / 15 %          ║
+║  Test set size:     262,565 transactions                   ║
+╠══════════════════════════════════════════════════════════════╣
+║  DETECTION PERFORMANCE                                       ║
+║  ─────────────────────────────────────────────────────────  ║
+║  Recall (fraud cases caught):   84.8%                  ║
+║  Precision (alert accuracy):    13.2%                  ║
+║  F2 Score:                     0.4066                 ║
+║  AUC-PR:                       0.2288                 ║
+║  Fraud cases caught (TP):           777                      ║
+║  Fraud cases missed (FN):           139                      ║
+║  False alarms raised (FP):        5,115                      ║
+║  False alarms / 1,000 txns:       19.48                      ║
+╠══════════════════════════════════════════════════════════════╣
+║  FINANCIAL IMPACT ESTIMATE (avg fraud txn ≈ €180)         ║
+║  ─────────────────────────────────────────────────────────  ║
+║  Estimated fraud value caught:  €   139,860            ║
+║  Estimated missed fraud cost:   €    25,020            ║
+║  Alert investigation cost:      €    88,380            ║
+║  Estimated net benefit:         €    51,480            ║
+╠══════════════════════════════════════════════════════════════╣
+║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
+║  ─────────────────────────────────────────────────────────  ║
+║  Val  Recall:    85.4%   |   Test Recall:     84.8%   ║
+║  Val  Precision: 13.1%   |   Test Precision:  13.2%   ║
+║  Val  F2:       0.4064   |   Test F2:        0.4066   ║
+║  Val  AUC-PR:   0.2316   |   Test AUC-PR:    0.2288   ║
+╚══════════════════════════════════════════════════════════════╝
