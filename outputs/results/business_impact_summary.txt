@@ -9,26 +9,26 @@
 ╠══════════════════════════════════════════════════════════════╣
 ║  DETECTION PERFORMANCE                                       ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Recall (fraud cases caught):   84.8%                  ║
-║  Precision (alert accuracy):    13.2%                  ║
-║  F2 Score:                     0.4066                 ║
-║  AUC-PR:                       0.2288                 ║
-║  Fraud cases caught (TP):           777                      ║
-║  Fraud cases missed (FN):           139                      ║
-║  False alarms raised (FP):        5,115                      ║
-║  False alarms / 1,000 txns:       19.48                      ║
+║  Recall (fraud cases caught):   85.4%                  ║
+║  Precision (alert accuracy):    13.0%                  ║
+║  F2 Score:                     0.4044                 ║
+║  AUC-PR:                       0.2366                 ║
+║  Fraud cases caught (TP):           782                      ║
+║  Fraud cases missed (FN):           134                      ║
+║  False alarms raised (FP):        5,222                      ║
+║  False alarms / 1,000 txns:       19.89                      ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  FINANCIAL IMPACT ESTIMATE (avg fraud txn ≈ €180)         ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Estimated fraud value caught:  €   139,860            ║
-║  Estimated missed fraud cost:   €    25,020            ║
-║  Alert investigation cost:      €    88,380            ║
-║  Estimated net benefit:         €    51,480            ║
+║  Estimated fraud value caught:  €   140,760            ║
+║  Estimated missed fraud cost:   €    24,120            ║
+║  Alert investigation cost:      €    90,060            ║
+║  Estimated net benefit:         €    50,700            ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Val  Recall:    85.4%   |   Test Recall:     84.8%   ║
-║  Val  Precision: 13.1%   |   Test Precision:  13.2%   ║
-║  Val  F2:       0.4064   |   Test F2:        0.4066   ║
-║  Val  AUC-PR:   0.2316   |   Test AUC-PR:    0.2288   ║
+║  Val  Recall:    86.3%   |   Test Recall:     85.4%   ║
+║  Val  Precision: 13.1%   |   Test Precision:  13.0%   ║
+║  Val  F2:       0.4084   |   Test F2:        0.4044   ║
+║  Val  AUC-PR:   0.2409   |   Test AUC-PR:    0.2366   ║
 ╚══════════════════════════════════════════════════════════════╝

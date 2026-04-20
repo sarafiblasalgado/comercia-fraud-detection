@@ -1,44 +1,47 @@
-[2026-04-20 13:57:05] [INFO]  ====================================================================
-[2026-04-20 13:57:05] [INFO]  PHASE 1 — THE PERFECT MERGE  (Steps A–C + Feature Engineering)
-[2026-04-20 13:57:05] [INFO]  ====================================================================
-[2026-04-20 13:57:05] [INFO]  Loading tables …
-[2026-04-20 13:57:08] [INFO]  Denial table: loaded and concatenated 2 split files → 3,974,180 rows
-[2026-04-20 13:57:08] [INFO]  ops=1,750,432  deny=3,974,180  merch=34,923  fraud_rate=0.3491%
-[2026-04-20 13:57:10] [INFO]  
-[2026-04-20 13:57:10] [INFO]  STEP A — Denial Aggregation
-[2026-04-20 13:57:10] [INFO]  Denial aggregation: 8,926 merchant rows  (only 8,926/34,923 merchants had any denials)
-[2026-04-20 13:57:10] [INFO]  
-[2026-04-20 13:57:10] [INFO]  STEP B — Merchant Master LEFT JOIN
-[2026-04-20 13:57:10] [INFO]  QA | PASS | Step B: Row count unchanged  (expected=1,750,432, actual=1,750,432)
-[2026-04-20 13:57:10] [INFO]  Null-fill done. Unmatched=435  median_risk_fill=20.40
-[2026-04-20 13:57:10] [INFO]  
-[2026-04-20 13:57:10] [INFO]  STEP C-1 — Temporal merchant aggregates (leakage-safe)
-[2026-04-20 13:57:12] [INFO]  Temporal merchant aggregates complete.
-[2026-04-20 13:57:12] [INFO]  
-[2026-04-20 13:57:12] [INFO]  STEP C-2 — PAN velocity features
-[2026-04-20 13:57:20] [INFO]    pan_tx_count_1d complete.
-[2026-04-20 13:57:29] [INFO]    pan_tx_count_7d complete.
-[2026-04-20 13:57:37] [INFO]    pan_tx_count_30d complete.
-[2026-04-20 13:57:37] [INFO]  PAN velocity complete.
-[2026-04-20 13:57:37] [INFO]  
-[2026-04-20 13:57:37] [INFO]  STEP C-3 — Join denial aggregates
-[2026-04-20 13:57:38] [INFO]  QA | PASS | Step C: Row count after denial join  (expected=1,750,432, actual=1,750,432)
-[2026-04-20 13:57:38] [INFO]  Denial stats joined. Shape: (1750432, 44)
-[2026-04-20 13:57:38] [INFO]  
-[2026-04-20 13:57:38] [INFO]  FEATURE ENGINEERING
-[2026-04-20 13:57:38] [INFO]  All features engineered.
-[2026-04-20 13:57:38] [INFO]  Final matrix: 1,750,432 rows × 45 columns
-[2026-04-20 13:57:38] [INFO]  
-[2026-04-20 13:57:38] [INFO]  ====================================================================
-[2026-04-20 13:57:38] [INFO]  1.6  MERGE QUALITY CHECKLIST
-[2026-04-20 13:57:38] [INFO]  ====================================================================
-[2026-04-20 13:57:38] [INFO]  QA | PASS | Gate 1: Row count preserved  (expected=1,750,432, actual=1,750,432)
-[2026-04-20 13:57:38] [INFO]  QA | PASS | Gate 2: No null target labels  (null IND_FRAUDE=0)
-[2026-04-20 13:57:38] [INFO]  QA | PASS | Gate 3: FUC coverage >= 95%  (99.9751%)
-[2026-04-20 13:57:38] [ERROR]  QA | FAIL | Gate 4: No duplicate transaction IDs  (duplicates=345,749)
-[2026-04-20 13:57:38] [INFO]  QA | PASS | Gate 5: Fraud rate within 0.001% of source  (source=0.3491%, merged=0.3491%, delta=0.000000%)
-[2026-04-20 13:57:38] [INFO]  QA | PASS | Gate 6a: IMPORTE_EURO is float  (dtype=float64)
-[2026-04-20 13:57:38] [INFO]  QA | PASS | Gate 6b: FECHA_DT is datetime  (dtype=datetime64[ns])
-[2026-04-20 13:57:38] [INFO]  QA | PASS | Gate 6c: Binary flag cols are int  
-[2026-04-20 13:57:38] [INFO]  
-[2026-04-20 13:57:52] [INFO]  Saved: merged_features_v2.csv  (1,750,432 rows × 45 cols)
+[2026-04-21 01:08:46] [INFO]  ====================================================================
+[2026-04-21 01:08:46] [INFO]  PHASE 1 — THE PERFECT MERGE  (Steps A–C + Feature Engineering)
+[2026-04-21 01:08:46] [INFO]  ====================================================================
+[2026-04-21 01:08:46] [INFO]  Loading tables …
+[2026-04-21 01:08:50] [INFO]  Denial table: loaded and concatenated 2 split files → 3,974,180 rows
+[2026-04-21 01:08:50] [INFO]  ops=1,750,432  deny=3,974,180  merch=34,923  fraud_rate=0.3491%
+[2026-04-21 01:08:52] [INFO]  
+[2026-04-21 01:08:52] [INFO]  STEP A — Denial Aggregation
+[2026-04-21 01:08:52] [INFO]  Denial aggregation: 8,926 merchant rows  (only 8,926/34,923 merchants had any denials)
+[2026-04-21 01:08:52] [INFO]  
+[2026-04-21 01:08:52] [INFO]  STEP B — Merchant Master LEFT JOIN
+[2026-04-21 01:08:52] [INFO]  QA | PASS | Step B: Row count unchanged  (expected=1,750,432, actual=1,750,432)
+[2026-04-21 01:08:52] [INFO]  Null-fill done. Unmatched=435  median_risk_fill=20.40
+[2026-04-21 01:08:52] [INFO]  
+[2026-04-21 01:08:52] [INFO]  STEP C-1 — Temporal merchant aggregates (leakage-safe)
+[2026-04-21 01:08:54] [INFO]  Temporal merchant aggregates complete.
+[2026-04-21 01:08:54] [INFO]  
+[2026-04-21 01:08:54] [INFO]  STEP C-2 — PAN velocity features
+[2026-04-21 01:09:03] [INFO]    pan_tx_count_1d complete.
+[2026-04-21 01:09:11] [INFO]    pan_tx_count_7d complete.
+[2026-04-21 01:09:20] [INFO]    pan_tx_count_30d complete.
+[2026-04-21 01:09:20] [INFO]  PAN velocity complete.
+[2026-04-21 01:09:20] [INFO]  
+[2026-04-21 01:09:20] [INFO]  STEP C-3 — Join denial aggregates
+[2026-04-21 01:09:21] [INFO]  QA | PASS | Step C: Row count after denial join  (expected=1,750,432, actual=1,750,432)
+[2026-04-21 01:09:21] [INFO]  Denial stats joined. Shape: (1750432, 44)
+[2026-04-21 01:09:21] [INFO]  
+[2026-04-21 01:09:21] [INFO]  FEATURE ENGINEERING
+[2026-04-21 01:09:21] [INFO]  All features engineered.
+[2026-04-21 01:09:21] [INFO]  
+[2026-04-21 01:09:21] [INFO]  STEP C-4 — Isolation Forest anomaly score
+[2026-04-21 01:09:24] [INFO]  Isolation Forest done.  anomaly_score range: [-0.2011, 0.1493]
+[2026-04-21 01:09:24] [INFO]  Final matrix: 1,750,432 rows × 46 columns
+[2026-04-21 01:09:24] [INFO]  
+[2026-04-21 01:09:24] [INFO]  ====================================================================
+[2026-04-21 01:09:24] [INFO]  1.6  MERGE QUALITY CHECKLIST
+[2026-04-21 01:09:24] [INFO]  ====================================================================
+[2026-04-21 01:09:24] [INFO]  QA | PASS | Gate 1: Row count preserved  (expected=1,750,432, actual=1,750,432)
+[2026-04-21 01:09:24] [INFO]  QA | PASS | Gate 2: No null target labels  (null IND_FRAUDE=0)
+[2026-04-21 01:09:24] [INFO]  QA | PASS | Gate 3: FUC coverage >= 95%  (99.9751%)
+[2026-04-21 01:09:24] [ERROR]  QA | FAIL | Gate 4: No duplicate transaction IDs  (duplicates=345,749)
+[2026-04-21 01:09:24] [INFO]  QA | PASS | Gate 5: Fraud rate within 0.001% of source  (source=0.3491%, merged=0.3491%, delta=0.000000%)
+[2026-04-21 01:09:24] [INFO]  QA | PASS | Gate 6a: IMPORTE_EURO is float  (dtype=float64)
+[2026-04-21 01:09:24] [INFO]  QA | PASS | Gate 6b: FECHA_DT is datetime  (dtype=datetime64[ns])
+[2026-04-21 01:09:24] [INFO]  QA | PASS | Gate 6c: Binary flag cols are int  
+[2026-04-21 01:09:24] [INFO]  
+[2026-04-21 01:09:40] [INFO]  Saved: outputs/features/merged_features_v2.csv  (1,750,432 rows × 46 cols)
