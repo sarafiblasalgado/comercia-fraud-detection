@@ -96,13 +96,15 @@ if not DATA_PATH.exists():
 
 # ─── HELPERS ─────────────────────────────────────────────────────────────────
 
-def f2_score(y_true, y_prob, threshold):
+def fb_score(y_true, y_prob, threshold, beta=1.0):
+    """F-beta score. beta=1 → F1 (balanced), beta=2 → recall-heavy, beta=0.5 → precision-heavy."""
     y_pred = (y_prob >= threshold).astype(int)
     p = precision_score(y_true, y_pred, zero_division=0)
     r = recall_score(y_true, y_pred, zero_division=0)
     if p + r == 0:
         return 0.0
-    return 5 * p * r / (4 * p + r)
+    b2 = beta ** 2
+    return (1 + b2) * p * r / (b2 * p + r)
 
 
 def evaluate_at_threshold(y_true, y_prob, threshold, label=''):
@@ -110,29 +112,31 @@ def evaluate_at_threshold(y_true, y_prob, threshold, label=''):
     tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
     prec = precision_score(y_true, y_pred, zero_division=0)
     rec  = recall_score(y_true, y_pred, zero_division=0)
-    f2   = f2_score(y_true, y_prob, threshold)
+    f1   = fb_score(y_true, y_prob, threshold, beta=1.0)
     ap   = average_precision_score(y_true, y_prob)
     auc  = roc_auc_score(y_true, y_prob)
     print(f'\n{"─"*55}\n  {label}  |  Threshold = {threshold:.4f}\n{"─"*55}')
-    print(f'  Recall={rec:.4f}  Precision={prec:.4f}  F2={f2:.4f}')
+    print(f'  Recall={rec:.4f}  Precision={prec:.4f}  F1={f1:.4f}')
     print(f'  AUC-PR={ap:.4f}  AUC-ROC={auc:.4f}')
     print(f'  TP={tp}  FP={fp}  FN={fn}  TN={tn}\n{"─"*55}')
-    return dict(recall=rec, precision=prec, f2=f2, auc_pr=ap, auc_roc=auc,
+    return dict(recall=rec, precision=prec, f2=f1, auc_pr=ap, auc_roc=auc,
                 tp=tp, fp=fp, fn=fn, tn=tn, threshold=threshold)
 
 
 def tune_threshold(y_true, y_prob):
-    """Max F2 subject to Recall ≥ 0.70, sweep 0.01–0.90."""
-    thresholds = np.arange(0.01, 0.91, 0.005)
-    f2s, recs, precs = [], [], []
+    """Max F1 subject to Recall ≥ 0.70, sweep 0.01–0.99.
+    F1 balances precision and recall equally — appropriate for merchant-level
+    decisions where a false investigation is as costly as a missed risk."""
+    thresholds = np.arange(0.01, 0.995, 0.005)
+    f1s, recs, precs = [], [], []
     for t in thresholds:
-        f2s.append(f2_score(y_true, y_prob, t))
+        f1s.append(fb_score(y_true, y_prob, t, beta=1.0))
         yp = (y_prob >= t).astype(int)
         recs.append(recall_score(y_true, yp, zero_division=0))
         precs.append(precision_score(y_true, yp, zero_division=0))
     valid = np.array(recs) >= 0.70
-    idx   = np.where(valid)[0][np.array(f2s)[valid].argmax()] if valid.any() else np.argmax(f2s)
-    return float(thresholds[idx]), thresholds, f2s, recs, precs
+    idx   = np.where(valid)[0][np.array(f1s)[valid].argmax()] if valid.any() else np.argmax(f1s)
+    return float(thresholds[idx]), thresholds, f1s, recs, precs
 
 
 def get_probs(loader, mdl, temperature=None):
@@ -477,7 +481,7 @@ print('\n[7/8] Threshold tuning and evaluation on calibration set...')
 cal_probs_raw, cal_true = get_probs(cal_loader, model)
 cal_probs_cal, _        = get_probs(cal_loader, model, temperature=T)
 
-OPTIMAL_THRESHOLD, thresholds, f2_scores, rec_scores, prec_scores = tune_threshold(cal_true, cal_probs_cal)
+OPTIMAL_THRESHOLD, thresholds, f1_scores, rec_scores, prec_scores = tune_threshold(cal_true, cal_probs_cal)
 print(f'   Optimal threshold (calibrated): {OPTIMAL_THRESHOLD:.4f}')
 
 raw_results = evaluate_at_threshold(cal_true, cal_probs_raw, OPTIMAL_THRESHOLD, 'UNCALIBRATED')
@@ -504,7 +508,7 @@ results_df = pd.DataFrame([{
     'LightGBM_features': HAS_LGBM,
     **{f'Cal_{k}': round(v, 4) for k, v in {
         'Recall': cal_results['recall'], 'Precision': cal_results['precision'],
-        'F2': cal_results['f2'], 'AUC_PR': cal_results['auc_pr'],
+        'F1': cal_results['f2'], 'AUC_PR': cal_results['auc_pr'],
         'AUC_ROC': cal_results['auc_roc']}.items()},
     **{f'CV_{k}_mean': round(cv_df[k].mean(), 4) for k in ['recall', 'precision', 'f2', 'auc_pr']},
     **{f'CV_{k}_std':  round(cv_df[k].std(),  4) for k in ['recall', 'precision', 'f2', 'auc_pr']},
@@ -534,7 +538,7 @@ def new_fig(w, h):
 
 # ── Chart 1: CV metrics (mean ± std per fold + overall mean) ─────────────────
 metrics_plot = ['recall', 'precision', 'f2', 'auc_pr']
-labels_plot  = ['Recall', 'Precision', 'F2 Score', 'AUC-PR']
+labels_plot  = ['Recall', 'Precision', 'F1 Score', 'AUC-PR']
 
 fig, axes = plt.subplots(1, 4, figsize=(16, 5))
 fig.patch.set_facecolor(BG)
@@ -596,7 +600,7 @@ ax.set_title(f'Confusion Matrix — Merchant Neural Network (Calibrated)\nThresh
              fontsize=13, fontweight='bold', pad=15, color=BLUE)
 ax.tick_params(length=0)
 fig.text(0.5, 0.02,
-         f'Recall = {cal_results["recall"]:.3f}   |   Precision = {cal_results["precision"]:.3f}   |   F2 = {cal_results["f2"]:.3f}',
+         f'Recall = {cal_results["recall"]:.3f}   |   Precision = {cal_results["precision"]:.3f}   |   F1 = {cal_results["f2"]:.3f}',
          ha='center', fontsize=10, color=BLUE, fontweight='bold')
 fig.tight_layout(rect=[0, 0.06, 1, 1])
 plt.savefig(OUT_CHARTS / 'merchant_confusion_matrix.png', dpi=150, bbox_inches='tight',
@@ -619,7 +623,7 @@ ax.scatter([cal_results['recall']], [cal_results['precision']],
            color=RED, s=160, zorder=5, marker='*')
 ann_x = 0.45 if cal_results['recall'] > 0.55 else 0.60
 ax.annotate(
-    f'Operating point\nRecall = {cal_results["recall"]:.3f}\nPrec   = {cal_results["precision"]:.3f}\nF2     = {cal_results["f2"]:.3f}',
+    f'Operating point\nRecall = {cal_results["recall"]:.3f}\nPrec   = {cal_results["precision"]:.3f}\nF1     = {cal_results["f2"]:.3f}',
     xy=(cal_results['recall'], cal_results['precision']),
     xytext=(ann_x, 0.65),
     fontsize=9, color=RED,
@@ -640,13 +644,13 @@ plt.close()
 fig, ax = new_fig(10, 5)
 ax.plot(thresholds, rec_scores,  color=BLUE,  lw=2.5, label='Recall')
 ax.plot(thresholds, prec_scores, color=AMBER, lw=2.5, label='Precision')
-ax.plot(thresholds, f2_scores,   color=GREEN, lw=2.5, label='F2 Score')
+ax.plot(thresholds, f1_scores,   color=GREEN, lw=2.5, label='F1 Score')
 ax.axvline(OPTIMAL_THRESHOLD, color=RED, lw=2, linestyle='--',
            label=f'Selected threshold ({OPTIMAL_THRESHOLD:.4f})')
 ax.axhline(0.70, color='#8E44AD', lw=1, linestyle=':', alpha=0.7, label='Recall floor (0.70)')
 ax.set_xlabel('Decision Threshold', fontsize=12)
 ax.set_ylabel('Score', fontsize=12)
-ax.set_title('Threshold Sensitivity — Calibration Set\n(Recall / Precision / F2 vs Decision Threshold)',
+ax.set_title('Threshold Sensitivity — Calibration Set\n(Recall / Precision / F1 vs Decision Threshold)',
              fontsize=13, fontweight='bold', color=BLUE)
 ax.legend(fontsize=10, framealpha=0.85)
 ax.grid(True, alpha=0.3); ax.set_xlim(0, thresholds.max()); ax.set_ylim(0, 1.05)
@@ -778,14 +782,14 @@ summary = f"""
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Recall:     {cv_df['recall'].mean()*100:>5.1f}% ± {cv_df['recall'].std()*100:4.1f}%                       ║
 ║  Precision:  {cv_df['precision'].mean()*100:>5.1f}% ± {cv_df['precision'].std()*100:4.1f}%                       ║
-║  F2 Score:   {cv_df['f2'].mean():>6.4f} ± {cv_df['f2'].std():.4f}                      ║
+║  F1 Score:   {cv_df['f2'].mean():>6.4f} ± {cv_df['f2'].std():.4f}                      ║
 ║  AUC-PR:     {cv_df['auc_pr'].mean():>6.4f} ± {cv_df['auc_pr'].std():.4f}                      ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  CALIBRATION SET PERFORMANCE                                 ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Recall (high-risk merchants caught): {cal_results['recall']*100:>5.1f}%             ║
 ║  Precision (flag accuracy):           {cal_results['precision']*100:>5.1f}%             ║
-║  F2 Score:                            {cal_results['f2']:>6.4f}              ║
+║  F1 Score:                            {cal_results['f2']:>6.4f}              ║
 ║  AUC-PR:                              {cal_results['auc_pr']:>6.4f}              ║
 ║  AUC-ROC:                             {cal_results['auc_roc']:>6.4f}              ║
 ║  High-risk caught (TP):     {tp:>8,}                      ║
