@@ -19,3 +19,12 @@ venv/
 
 # Env files
 .env
+
+# LaTeX build artefacts
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
