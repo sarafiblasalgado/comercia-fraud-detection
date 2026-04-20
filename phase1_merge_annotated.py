@@ -498,6 +498,46 @@ log("All features engineered.")
 
 
 # =============================================================================
+# STEP C-4 — ISOLATION FOREST ANOMALY SCORE
+#
+# WHY:
+#   Isolation Forest detects transactions that are structurally isolated from
+#   the majority — they require very few splits to separate in a random tree.
+#   This captures anomalous patterns that hand-crafted features might miss
+#   (unusual combinations of channel, amount, velocity, geography).
+#   It is unsupervised (never sees IND_FRAUDE), so there is zero leakage.
+#
+# IMPLEMENTATION NOTES:
+#   max_samples=256  — each tree is built from only 256 random rows regardless
+#                      of dataset size, keeping memory and runtime negligible.
+#   decision_function — continuous output (more negative = more anomalous).
+#                      LightGBM learns how much weight to assign it.
+# =============================================================================
+log(""); log("STEP C-4 — Isolation Forest anomaly score")
+from sklearn.ensemble import IsolationForest
+
+IF_FEATURES = [
+    "IMPORTE_EURO", "amount_eur_abs", "is_negative_amount", "has_fx_discrepancy",
+    "is_mit", "is_moto", "tx_hour", "tx_day_of_week", "tx_month",
+    "is_weekend", "is_night", "is_foreign_issuer", "is_non_eea_issuer", "is_non_euro",
+    "pan_tx_count_hist", "pan_tx_count_1d", "pan_tx_count_7d", "pan_tx_count_30d",
+    "SCORE_RIESGO", "DOMEX", "merchant_age_days",
+    "merchant_tx_count_hist", "merchant_avg_amt_hist", "merchant_std_amt_hist",
+    "merchant_fraud_rate_hist", "merchant_mit_ratio_hist", "merchant_moto_ratio_hist",
+    "merchant_amount_cv_hist", "amount_zscore",
+    "merchant_denial_count", "merchant_denial_amt_mean", "merchant_denial_amt_max",
+]
+
+X_if = df[IF_FEATURES].fillna(0).values
+iso  = IsolationForest(n_estimators=100, max_samples=256, n_jobs=-1, random_state=42)
+iso.fit(X_if)
+df["anomaly_score"] = iso.decision_function(X_if)
+log(f"Isolation Forest done.  anomaly_score range: "
+    f"[{df['anomaly_score'].min():.4f}, {df['anomaly_score'].max():.4f}]")
+del X_if; gc.collect()
+
+
+# =============================================================================
 # FINAL FEATURE MATRIX — select and order the columns we want to keep
 #
 # Three groups of columns exist in the final file:
@@ -566,6 +606,9 @@ FEATURE_COLS = [
 
     # ── Amount anomaly (leakage-safe, derived from historical merchant stats) ─
     "amount_zscore",   # how many std deviations this amount is from merchant history
+
+    # ── Isolation Forest anomaly score (unsupervised, no leakage) ─────────────
+    "anomaly_score",   # IF decision_function: more negative = more anomalous
 
     # ── Denial features (from Step A aggregation) ─────────────────────────────
     "merchant_has_denials",       # 1 if this merchant ever had a denied transaction
