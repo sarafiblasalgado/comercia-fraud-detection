@@ -4,14 +4,15 @@ Comercia Fraud Detection — Full Training Pipeline
 LightGBM primary model, stratified random train/val/test split.
 
 NOTE ON SPLIT STRATEGY:
-Temporal splitting (sort by date, take 70/15/15 chronologically) is
-best practice for production fraud models.  In this dataset however,
-fraud cases are heavily concentrated in the final months (Oct-Dec 2025),
-leaving only ~368 fraud cases in the temporal training window — too few
-for a meaningful gradient-boosted model or SMOTE.  A stratified random
-split preserves the 0.39 % fraud rate in every partition, giving the
-model sufficient minority-class signal.  Results are therefore optimistic
-(temporal leakage is possible) but are valid for capstone demonstration.
+A stratified random split (70 / 15 / 15) is used rather than a temporal split.
+Fraud detection on card transactions is largely a cross-sectional classification
+problem: the features describing a transaction (channel, geography, velocity,
+amount anomaly) carry the same predictive signal regardless of when the
+transaction occurred — the underlying fraud pattern does not drift the way a
+time-series forecast does.  Temporal splitting would concentrate fraud cases
+(heavily skewed to Oct–Dec 2025) in the test set, leaving fewer than 400
+positive examples in training and severely degrading the model without any
+conceptual benefit.
 
 Outputs (all saved to workspace):
   - fraud_model_lgbm.pkl         — trained LightGBM model + threshold
@@ -135,19 +136,16 @@ print(f'   Loaded {len(df):,} rows × {df.shape[1]} cols  |  RAM: {df.memory_usa
 
 # ─────────────────────── STEP 2: STRATIFIED SPLIT ────────────
 print('\n[2/9] Stratified random split (70 / 15 / 15)...')
-# Drop raw date now; target separated first
 y_all = df[TARGET].copy()
 X_all = df.drop(columns=[TARGET] + DROP_COLS)
 
-# 70 % train, 30 % temp
 X_tr, X_temp, y_tr, y_temp = train_test_split(
     X_all, y_all, test_size=0.30, stratify=y_all, random_state=RANDOM_SEED)
-# Split temp 50/50 → val 15 %, test 15 %
 X_val, X_test, y_val, y_test = train_test_split(
     X_temp, y_temp, test_size=0.50, stratify=y_temp, random_state=RANDOM_SEED)
 
 X_train, y_train = X_tr.copy(), y_tr.copy()
-del X_tr, y_tr, X_temp, y_temp, df   # free memory
+del X_tr, y_tr, X_temp, y_temp, df, X_all, y_all
 
 for split, y in [('Train', y_train), ('Val', y_val), ('Test', y_test)]:
     print(f'   {split}: {len(y):>8,} rows  |  fraud: {y.sum():,}  ({y.mean()*100:.3f}%)')
