@@ -525,48 +525,43 @@ for k in op_ks:
         op_rows.append(dict(K=k, precision=prec_at_k[k-1], recall=rec_at_k[k-1],
                             lift=lift_at_k[k-1], fraud_caught=int(cum_fraud[k-1])))
 
-fig, ax1 = plt.subplots(figsize=(10, 6))
+fig, ax = plt.subplots(figsize=(11, 6))
 fig.patch.set_facecolor('#F8F9FA')
-ax1.set_facecolor('#F8F9FA')
-
-ax2 = ax1.twinx()
+ax.set_facecolor('#F8F9FA')
 
 k_plot = k_range[k_range <= 5000]
-ax1.plot(k_plot, prec_at_k[:len(k_plot)], color='#E87722', lw=2.5, label='Precision@K')
-ax2.plot(k_plot, rec_at_k[:len(k_plot)],  color='#1E3A5F', lw=2.5, label='Recall@K')
+ax.plot(k_plot, prec_at_k[:len(k_plot)], color='#E87722', lw=2.5, label='Precision@K')
+ax.plot(k_plot, rec_at_k[:len(k_plot)],  color='#1E3A5F', lw=2.5, label='Recall@K')
 
-# Base-rate line
-base_rate = total_fraud_test / len(y_test)
-ax1.axhline(base_rate, color='#AAAAAA', lw=1.2, linestyle=':', label=f'Base rate ({base_rate:.4f})')
+# Shade the area between the two curves to show the precision-recall tradeoff region
+ax.fill_between(k_plot, prec_at_k[:len(k_plot)], rec_at_k[:len(k_plot)],
+                alpha=0.07, color='#888888')
 
-# Mark operating points — just vertical lines, no inline annotations
+# Mark operating points — coloured vlines + dots (no inline text, table has the info)
+colors_op = ['#8E44AD', '#2980B9', '#27AE60', '#E67E22', '#C0392B']
+for row, col in zip(op_rows, colors_op):
+    ax.axvline(row['K'], color=col, lw=1.5, linestyle='--', alpha=0.7)
+    ax.scatter([row['K']], [row['precision']], color=col, s=70, zorder=5)
+    ax.scatter([row['K']], [row['recall']],    color=col, s=70, zorder=5, marker='D')
+
+# Operating points table — top-left, away from curves
+table_lines = ['K        Prec   Rec   Fraud caught']
+table_lines.append('─' * 36)
 for row in op_rows:
-    ax1.axvline(row['K'], color='#C0392B', lw=1, linestyle='--', alpha=0.6)
-
-# Clean table in bottom-right corner instead of overlapping annotations
-table_lines = ['  K       Prec    Rec   Fraud']
-for row in op_rows:
-    table_lines.append(f"  {row['K']:<6,}  {row['precision']:.0%}  {row['recall']:.0%}  {row['fraud_caught']:>5,}")
+    table_lines.append(f"{row['K']:<7,}  {row['precision']:.0%}   {row['recall']:.0%}   {row['fraud_caught']:>4,}")
 table_text = '\n'.join(table_lines)
-ax1.text(0.98, 0.04, table_text, transform=ax1.transAxes,
-         fontsize=8, va='bottom', ha='right', color='#C0392B',
-         fontfamily='monospace',
-         bbox=dict(boxstyle='round,pad=0.4', facecolor='white', edgecolor='#C0392B', alpha=0.85))
+ax.text(0.02, 0.97, table_text, transform=ax.transAxes,
+        fontsize=8.5, va='top', ha='left', fontfamily='monospace', color='#2C3E50',
+        bbox=dict(boxstyle='round,pad=0.5', facecolor='white', edgecolor='#AAAAAA', alpha=0.92))
 
-ax1.set_xlabel('K — Number of top-scored alerts reviewed', fontsize=12)
-ax1.set_ylabel('Precision@K', fontsize=12, color='#E87722')
-ax2.set_ylabel('Recall@K',    fontsize=12, color='#1E3A5F')
-ax1.tick_params(axis='y', labelcolor='#E87722')
-ax2.tick_params(axis='y', labelcolor='#1E3A5F')
-ax1.set_title('Top-K Ranking — Precision@K vs Recall@K (Test Set)\n'
-              'How many alerts to review to achieve a given recall?',
-              fontsize=13, fontweight='bold', color='#1E3A5F')
-ax1.set_xlim(0, 5000); ax1.set_ylim(0, 1.0); ax2.set_ylim(0, 1.0)
-
-lines1, labels1 = ax1.get_legend_handles_labels()
-lines2, labels2 = ax2.get_legend_handles_labels()
-ax1.legend(lines1 + lines2, labels1 + labels2, fontsize=9, framealpha=0.85, loc='center right')
-ax1.grid(True, alpha=0.3)
+ax.set_xlabel('K — Number of top-scored alerts reviewed', fontsize=12)
+ax.set_ylabel('Score (both axes 0–1)', fontsize=12)
+ax.set_title('Top-K Alert Ranking — Precision@K vs Recall@K (Test Set)\n'
+             'Reframes fraud detection as a ranking problem: review top-K scores, not a fixed threshold',
+             fontsize=12, fontweight='bold', color='#1E3A5F')
+ax.set_xlim(0, 5000); ax.set_ylim(0, 1.05)
+ax.legend(fontsize=10, framealpha=0.85, loc='center right')
+ax.grid(True, alpha=0.3)
 
 plt.tight_layout()
 plt.savefig(OUT_CHARTS / 'topk_ranking.png', dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
