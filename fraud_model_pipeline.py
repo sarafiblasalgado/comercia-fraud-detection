@@ -82,13 +82,17 @@ BINARY_COLS = [
 
 # ─────────────────────── HELPERS ──────────────────────────────
 
-def f2_score(y_true, y_prob, threshold):
+def fb_score(y_true, y_prob, threshold, beta=2.0):
     y_pred = (y_prob >= threshold).astype(int)
     p = precision_score(y_true, y_pred, zero_division=0)
     r = recall_score(y_true, y_pred, zero_division=0)
     if p + r == 0:
         return 0.0
-    return 5 * p * r / (4 * p + r)
+    b2 = beta ** 2
+    return (1 + b2) * p * r / (b2 * p + r)
+
+def f2_score(y_true, y_prob, threshold):
+    return fb_score(y_true, y_prob, threshold, beta=2.0)
 
 def evaluate_at_threshold(y_true, y_prob, threshold, label=''):
     y_pred = (y_prob >= threshold).astype(int)
@@ -248,30 +252,69 @@ del X_train_sm, y_train_sm, lgb_train  # free SMOTE data and lgb dataset
 import gc; gc.collect()
 
 # ─────────────────────── STEP 8: THRESHOLD TUNING ────────────
-print('\n[8/9] Threshold tuning on validation set...')
+print('\n[8/9] Threshold tuning — comparing Option A (F1) vs Option B (F2 + precision floor)...')
 val_probs  = lgb_model.predict(X_val.values)
 
 thresholds = np.arange(0.01, 0.51, 0.005)
 f2_scores, rec_scores, prec_scores = [], [], []
 
 for t in thresholds:
-    f2_scores.append(f2_score(y_val.values, val_probs, t))
+    f2_scores.append(fb_score(y_val.values, val_probs, t, beta=2.0))
     y_pred_t = (val_probs >= t).astype(int)
     rec_scores.append(recall_score(y_val.values, y_pred_t, zero_division=0))
     prec_scores.append(precision_score(y_val.values, y_pred_t, zero_division=0))
 
-# Best threshold: max F2 subject to Recall >= 0.70
-valid_mask = np.array(rec_scores) >= 0.70
-if valid_mask.any():
-    best_idx   = np.array(f2_scores)[valid_mask].argmax()
-    # Map back to full index
-    valid_indices = np.where(valid_mask)[0]
-    best_idx_global = valid_indices[best_idx]
-else:
-    best_idx_global = np.argmax(f2_scores)
+rec_arr  = np.array(rec_scores)
+prec_arr = np.array(prec_scores)
+f2_arr   = np.array(f2_scores)
+f1_arr   = np.where((prec_arr + rec_arr) > 0,
+                    2 * prec_arr * rec_arr / (prec_arr + rec_arr), 0.0)
 
-OPTIMAL_THRESHOLD = float(thresholds[best_idx_global])
-print(f'   Optimal threshold: {OPTIMAL_THRESHOLD:.4f}')
+# Option A: max F1 subject to Recall >= 0.70
+mask_a = rec_arr >= 0.70
+idx_a  = np.where(mask_a)[0][f1_arr[mask_a].argmax()] if mask_a.any() else np.argmax(f1_arr)
+thr_a  = float(thresholds[idx_a])
+
+# Option B: max F2 subject to Recall >= 0.70 AND Precision >= 0.25
+mask_b = (rec_arr >= 0.70) & (prec_arr >= 0.25)
+idx_b  = np.where(mask_b)[0][f2_arr[mask_b].argmax()] if mask_b.any() else np.argmax(f2_arr)
+thr_b  = float(thresholds[idx_b])
+
+# Quick eval helper for comparison
+def _quick(y_true, y_prob, thr):
+    yp = (y_prob >= thr).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_true, yp).ravel()
+    rec  = recall_score(y_true, yp, zero_division=0)
+    prec = precision_score(y_true, yp, zero_division=0)
+    _f1  = f1_score(y_true, yp, zero_division=0)
+    _f2  = fb_score(y_true, y_prob, thr, beta=2.0)
+    nb   = tp * 180.0 - (tp + fp) * 15.0   # net benefit: €180/fraud caught, €15/alert
+    return dict(tp=int(tp), fp=int(fp), fn=int(fn), tn=int(tn),
+                rec=rec, prec=prec, f1=_f1, f2=_f2, nb=nb)
+
+r_a = _quick(y_val.values, val_probs, thr_a)
+r_b = _quick(y_val.values, val_probs, thr_b)
+
+print(f'\n  {"":30}  {"Option A (F1)":>18}  {"Option B (F2+prec≥0.25)":>24}')
+print(f'  {"Threshold":30}  {thr_a:>18.4f}  {thr_b:>24.4f}')
+print(f'  {"Recall":30}  {r_a["rec"]:>18.4f}  {r_b["rec"]:>24.4f}')
+print(f'  {"Precision":30}  {r_a["prec"]:>18.4f}  {r_b["prec"]:>24.4f}')
+print(f'  {"F1":30}  {r_a["f1"]:>18.4f}  {r_b["f1"]:>24.4f}')
+print(f'  {"F2":30}  {r_a["f2"]:>18.4f}  {r_b["f2"]:>24.4f}')
+print(f'  {"FP (false alarms)":30}  {r_a["fp"]:>18,}  {r_b["fp"]:>24,}')
+print(f'  {"TP (fraud caught)":30}  {r_a["tp"]:>18,}  {r_b["tp"]:>24,}')
+print(f'  {"Est. net benefit (val, €)":30}  {r_a["nb"]:>18,.0f}  {r_b["nb"]:>24,.0f}')
+
+if r_a['nb'] >= r_b['nb']:
+    OPTIMAL_THRESHOLD = thr_a
+    chosen_label = 'A — F1 (balanced)'
+    best_idx_global = idx_a
+else:
+    OPTIMAL_THRESHOLD = thr_b
+    chosen_label = 'B — F2 + precision floor ≥ 0.25'
+    best_idx_global = idx_b
+
+print(f'\n  ✓ Selected: Option {chosen_label}  (threshold = {OPTIMAL_THRESHOLD:.4f})')
 print(f'   Val F2={f2_scores[best_idx_global]:.4f}  Recall={rec_scores[best_idx_global]:.4f}  Precision={prec_scores[best_idx_global]:.4f}')
 
 # Validation metrics
@@ -391,14 +434,15 @@ ax.set_facecolor('#F8F9FA')
 ax.plot(thresholds, rec_scores,  color='#1E3A5F', lw=2.5, label='Recall')
 ax.plot(thresholds, prec_scores, color='#E87722', lw=2.5, label='Precision')
 ax.plot(thresholds, f2_scores,   color='#27AE60', lw=2.5, label='F2 Score')
+ax.plot(thresholds, f1_arr,      color='#8E44AD', lw=2.0, linestyle='--', label='F1 Score')
 
 ax.axvline(OPTIMAL_THRESHOLD, color='#C0392B', lw=2, linestyle='--',
            label=f'Selected threshold ({OPTIMAL_THRESHOLD:.4f})')
-ax.axhline(0.70, color='#8E44AD', lw=1, linestyle=':', alpha=0.7, label='Recall floor (0.70)')
+ax.axhline(0.70, color='#AAAAAA', lw=1, linestyle=':', alpha=0.7, label='Recall floor (0.70)')
 
 ax.set_xlabel('Decision Threshold', fontsize=12)
 ax.set_ylabel('Score', fontsize=12)
-ax.set_title('Threshold Sensitivity — Validation Set\n(Recall / Precision / F2 vs Decision Threshold)',
+ax.set_title(f'Threshold Sensitivity — Validation Set\n(Option {chosen_label})',
              fontsize=13, fontweight='bold', color='#1E3A5F')
 ax.legend(fontsize=10, framealpha=0.85)
 ax.grid(True, alpha=0.3)
@@ -439,6 +483,76 @@ ax.legend(handles=[top5_patch, rest_patch], fontsize=9)
 plt.tight_layout()
 plt.savefig(OUT_CHARTS / 'feature_importance.png', dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
 plt.close()
+
+# ─────────────────────── CHART 5: TOP-K RANKING ──────────────
+# Sort test transactions by descending fraud score.
+# For each K, Precision@K = fraction of top-K that are truly fraud.
+#             Recall@K    = fraction of all fraud cases in top-K.
+# This reframes the evaluation from a fixed threshold to an analyst
+# capacity question: "if I review N alerts today, what do I get?"
+total_fraud_test = int(y_test.sum())
+sort_idx   = np.argsort(test_probs)[::-1]
+sorted_y   = y_test.values[sort_idx]
+cum_fraud  = np.cumsum(sorted_y)
+k_range    = np.arange(1, len(sorted_y) + 1)
+
+prec_at_k  = cum_fraud / k_range
+rec_at_k   = cum_fraud / total_fraud_test
+lift_at_k  = prec_at_k / (total_fraud_test / len(y_test))
+
+# Practical operating points: how many alerts to review per day?
+# Test set covers ~15% of dataset (~1.75M txns) → test set ≈ 262k txns.
+# Extrapolate to full dataset by scaling K.
+scale = len(y_test) / len(y_test)   # 1.0 — operating points stated in test-set terms
+op_ks = [100, 250, 500, 1000, 2000]
+op_rows = []
+for k in op_ks:
+    if k <= len(sorted_y):
+        op_rows.append(dict(K=k, precision=prec_at_k[k-1], recall=rec_at_k[k-1],
+                            lift=lift_at_k[k-1], fraud_caught=int(cum_fraud[k-1])))
+
+fig, ax1 = plt.subplots(figsize=(10, 6))
+fig.patch.set_facecolor('#F8F9FA')
+ax1.set_facecolor('#F8F9FA')
+
+ax2 = ax1.twinx()
+
+k_plot = k_range[k_range <= 5000]
+ax1.plot(k_plot, prec_at_k[:len(k_plot)], color='#E87722', lw=2.5, label='Precision@K')
+ax2.plot(k_plot, rec_at_k[:len(k_plot)],  color='#1E3A5F', lw=2.5, label='Recall@K')
+
+# Base-rate line
+base_rate = total_fraud_test / len(y_test)
+ax1.axhline(base_rate, color='#AAAAAA', lw=1.2, linestyle=':', label=f'Base rate ({base_rate:.4f})')
+
+# Mark operating points
+for row in op_rows:
+    ax1.axvline(row['K'], color='#C0392B', lw=1, linestyle='--', alpha=0.5)
+    ax1.annotate(f"K={row['K']}\nPrec={row['precision']:.2f}\nRec={row['recall']:.2f}",
+                 xy=(row['K'], row['precision']),
+                 xytext=(row['K'] + 60, row['precision'] + 0.02),
+                 fontsize=7, color='#C0392B',
+                 arrowprops=dict(arrowstyle='->', color='#C0392B', lw=0.8))
+
+ax1.set_xlabel('K — Number of top-scored alerts reviewed', fontsize=12)
+ax1.set_ylabel('Precision@K', fontsize=12, color='#E87722')
+ax2.set_ylabel('Recall@K',    fontsize=12, color='#1E3A5F')
+ax1.tick_params(axis='y', labelcolor='#E87722')
+ax2.tick_params(axis='y', labelcolor='#1E3A5F')
+ax1.set_title('Top-K Ranking — Precision@K vs Recall@K (Test Set)\n'
+              'How many alerts to review to achieve a given recall?',
+              fontsize=13, fontweight='bold', color='#1E3A5F')
+ax1.set_xlim(0, 5000); ax1.set_ylim(0, 1.0); ax2.set_ylim(0, 1.0)
+
+lines1, labels1 = ax1.get_legend_handles_labels()
+lines2, labels2 = ax2.get_legend_handles_labels()
+ax1.legend(lines1 + lines2, labels1 + labels2, fontsize=9, framealpha=0.85)
+ax1.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig(OUT_CHARTS / 'topk_ranking.png', dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
+plt.close()
+print('   ✓ topk_ranking.png saved')
 
 # ─────────────────────── BUSINESS IMPACT SUMMARY ─────────────
 tp = test_results['tp']
@@ -483,6 +597,11 @@ summary = f"""
 ║  Alert investigation cost:      €{investigation_cost:>10,.0f}            ║
 ║  Estimated net benefit:         €{net_benefit:>10,.0f}            ║
 ╠══════════════════════════════════════════════════════════════╣
+║  TOP-K ALERT RANKING (analyst capacity operating points)    ║
+║  ─────────────────────────────────────────────────────────  ║
+║  K alerts   Precision@K   Recall@K   Fraud caught   Lift   ║
+║  ─────────────────────────────────────────────────────────  ║
+{"".join(f"║  {r['K']:<9,}  {r['precision']:>10.1%}   {r['recall']:>8.1%}   {r['fraud_caught']:>11,}   {r['lift']:>5.1f}x  ║{chr(10)}" for r in op_rows)}╠══════════════════════════════════════════════════════════════╣
 ║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Val  Recall:   {val_results['recall']*100:>5.1f}%   |   Test Recall:    {test_results['recall']*100:>5.1f}%   ║
@@ -504,6 +623,7 @@ for fpath in [
     OUT_RESULTS / 'results_table.csv',    OUT_RESULTS / 'business_impact_summary.txt',
     OUT_CHARTS  / 'confusion_matrix.png', OUT_CHARTS  / 'pr_curve.png',
     OUT_CHARTS  / 'threshold_sensitivity.png', OUT_CHARTS / 'feature_importance.png',
+    OUT_CHARTS  / 'topk_ranking.png',
 ]:
     sz    = os.path.getsize(fpath) / 1024
     print(f'   ✓ {fpath.name:<40} ({sz:.0f} KB)')
