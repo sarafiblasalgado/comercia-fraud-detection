@@ -408,19 +408,21 @@ ax.plot(rec_curve, prec_curve, color='#1E3A5F', lw=2.5, label=f'LightGBM  AUC-PR
 fraud_rate_test = y_test.mean()
 ax.axhline(fraud_rate_test, color='#999999', lw=1.5, linestyle=':', label=f'No-skill baseline  ({fraud_rate_test:.4f})')
 
-# Operating point
+# Operating point — annotate to the left to avoid right-edge clipping
 ax.scatter([test_results['recall']], [test_results['precision']],
            color='#C0392B', s=140, zorder=5, marker='*')
-ax.annotate(f'  Operating point\n  Recall={test_results["recall"]:.3f}\n  Prec={test_results["precision"]:.3f}\n  F2={test_results["f2"]:.3f}',
+ax.annotate(f'Operating point\nRecall={test_results["recall"]:.3f}\nPrec={test_results["precision"]:.3f}\nF2={test_results["f2"]:.3f}',
             xy=(test_results['recall'], test_results['precision']),
-            fontsize=9, color='#C0392B', va='center')
+            xytext=(test_results['recall'] - 0.28, test_results['precision'] + 0.10),
+            fontsize=9, color='#C0392B', va='bottom',
+            arrowprops=dict(arrowstyle='->', color='#C0392B', lw=1.2))
 
 ax.set_xlabel('Recall', fontsize=12)
 ax.set_ylabel('Precision', fontsize=12)
 ax.set_title('Precision-Recall Curve — Test Set', fontsize=14, fontweight='bold', color='#1E3A5F')
-ax.legend(fontsize=10, framealpha=0.85)
+ax.legend(fontsize=10, framealpha=0.85, loc='upper right')
 ax.grid(True, alpha=0.3)
-ax.set_xlim(0,1); ax.set_ylim(0,1.02)
+ax.set_xlim(0, 1); ax.set_ylim(0, 1.02)
 
 plt.tight_layout()
 plt.savefig(OUT_CHARTS / 'pr_curve.png', dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
@@ -446,7 +448,7 @@ ax.set_title(f'Threshold Sensitivity — Validation Set\n(Option {chosen_label})
              fontsize=13, fontweight='bold', color='#1E3A5F')
 ax.legend(fontsize=10, framealpha=0.85)
 ax.grid(True, alpha=0.3)
-ax.set_xlim(0, 0.50); ax.set_ylim(0, 1.0)
+ax.set_xlim(0, max(0.55, OPTIMAL_THRESHOLD + 0.05)); ax.set_ylim(0, 1.0)
 
 plt.tight_layout()
 plt.savefig(OUT_CHARTS / 'threshold_sensitivity.png', dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
@@ -456,29 +458,41 @@ plt.close()
 importance   = lgb_model.feature_importance(importance_type='gain')
 feat_imp_df  = pd.DataFrame({'feature': feature_cols, 'importance': importance})
 feat_imp_df  = feat_imp_df.sort_values('importance', ascending=False).head(20)
-feat_imp_df['importance_pct'] = feat_imp_df['importance'] / feat_imp_df['importance'].sum() * 100
+# Compute pct relative to ALL features (not just top-20) for honest labelling
+all_imp_total = lgb_model.feature_importance(importance_type='gain').sum()
+feat_imp_df['importance_pct'] = feat_imp_df['importance'] / all_imp_total * 100
 
-fig, ax = plt.subplots(figsize=(9, 8))
+# Clip x-axis at 10% so non-dominant features are visible; annotate top bar specially
+X_CAP = 10.0
+feat_imp_df['plot_val'] = feat_imp_df['importance_pct'].clip(upper=X_CAP)
+
+fig, ax = plt.subplots(figsize=(10, 8))
 fig.patch.set_facecolor('#F8F9FA')
 ax.set_facecolor('#F8F9FA')
 
 colors_bar = ['#1E3A5F' if i < 5 else '#6D9DC5' for i in range(len(feat_imp_df))]
-bars = ax.barh(feat_imp_df['feature'][::-1], feat_imp_df['importance_pct'][::-1],
+bars = ax.barh(feat_imp_df['feature'][::-1], feat_imp_df['plot_val'][::-1],
                color=colors_bar[::-1], edgecolor='white', linewidth=0.5)
 
-for bar, pct in zip(bars, feat_imp_df['importance_pct'][::-1]):
-    ax.text(bar.get_width() + 0.1, bar.get_y() + bar.get_height()/2,
-            f'{pct:.1f}%', va='center', ha='left', fontsize=8, color='#444444')
+for bar, (_, row) in zip(bars, feat_imp_df[::-1].iterrows()):
+    pct  = row['importance_pct']
+    xpos = min(bar.get_width(), X_CAP)
+    label = f'{pct:.1f}%' + (' ▶' if pct > X_CAP else '')
+    ax.text(xpos + 0.15, bar.get_y() + bar.get_height()/2,
+            label, va='center', ha='left', fontsize=8,
+            color='#C0392B' if pct > X_CAP else '#444444',
+            fontweight='bold' if pct > X_CAP else 'normal')
 
-ax.set_xlabel('Feature Importance (% of total gain)', fontsize=11)
+ax.set_xlabel('Feature Importance (% of total gain)  — x-axis capped at 10% for readability', fontsize=10)
 ax.set_title('Top 20 Feature Importances — LightGBM\n(Gain: contribution to model prediction accuracy)',
              fontsize=13, fontweight='bold', color='#1E3A5F')
 ax.grid(True, alpha=0.2, axis='x')
-ax.set_xlim(0, feat_imp_df['importance_pct'].max() * 1.18)
+ax.set_xlim(0, X_CAP * 1.25)
 
 top5_patch = mpatches.Patch(color='#1E3A5F', label='Top 5 features')
 rest_patch = mpatches.Patch(color='#6D9DC5', label='Remaining top 20')
-ax.legend(handles=[top5_patch, rest_patch], fontsize=9)
+trunc_patch = mpatches.Patch(color='white', label='▶ bar truncated (true value shown)')
+ax.legend(handles=[top5_patch, rest_patch, trunc_patch], fontsize=9)
 
 plt.tight_layout()
 plt.savefig(OUT_CHARTS / 'feature_importance.png', dpi=150, bbox_inches='tight', facecolor='#F8F9FA')
@@ -525,14 +539,19 @@ ax2.plot(k_plot, rec_at_k[:len(k_plot)],  color='#1E3A5F', lw=2.5, label='Recall
 base_rate = total_fraud_test / len(y_test)
 ax1.axhline(base_rate, color='#AAAAAA', lw=1.2, linestyle=':', label=f'Base rate ({base_rate:.4f})')
 
-# Mark operating points
+# Mark operating points — just vertical lines, no inline annotations
 for row in op_rows:
-    ax1.axvline(row['K'], color='#C0392B', lw=1, linestyle='--', alpha=0.5)
-    ax1.annotate(f"K={row['K']}\nPrec={row['precision']:.2f}\nRec={row['recall']:.2f}",
-                 xy=(row['K'], row['precision']),
-                 xytext=(row['K'] + 60, row['precision'] + 0.02),
-                 fontsize=7, color='#C0392B',
-                 arrowprops=dict(arrowstyle='->', color='#C0392B', lw=0.8))
+    ax1.axvline(row['K'], color='#C0392B', lw=1, linestyle='--', alpha=0.6)
+
+# Clean table in bottom-right corner instead of overlapping annotations
+table_lines = ['  K       Prec    Rec   Fraud']
+for row in op_rows:
+    table_lines.append(f"  {row['K']:<6,}  {row['precision']:.0%}  {row['recall']:.0%}  {row['fraud_caught']:>5,}")
+table_text = '\n'.join(table_lines)
+ax1.text(0.98, 0.04, table_text, transform=ax1.transAxes,
+         fontsize=8, va='bottom', ha='right', color='#C0392B',
+         fontfamily='monospace',
+         bbox=dict(boxstyle='round,pad=0.4', facecolor='white', edgecolor='#C0392B', alpha=0.85))
 
 ax1.set_xlabel('K — Number of top-scored alerts reviewed', fontsize=12)
 ax1.set_ylabel('Precision@K', fontsize=12, color='#E87722')
@@ -546,7 +565,7 @@ ax1.set_xlim(0, 5000); ax1.set_ylim(0, 1.0); ax2.set_ylim(0, 1.0)
 
 lines1, labels1 = ax1.get_legend_handles_labels()
 lines2, labels2 = ax2.get_legend_handles_labels()
-ax1.legend(lines1 + lines2, labels1 + labels2, fontsize=9, framealpha=0.85)
+ax1.legend(lines1 + lines2, labels1 + labels2, fontsize=9, framealpha=0.85, loc='center right')
 ax1.grid(True, alpha=0.3)
 
 plt.tight_layout()
