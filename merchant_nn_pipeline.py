@@ -283,6 +283,11 @@ AGG_SPEC = {col: agg for col, agg in {
 agg_df = df.groupby('FUC_NORM').agg(AGG_SPEC)
 agg_df.columns = ['_'.join(c) if isinstance(c, tuple) else c for c in agg_df.columns]
 agg_df.reset_index(inplace=True)
+
+# Keep the last transaction date per merchant for chronological splitting
+if 'FECHA_DT' in df.columns:
+    last_tx = df.groupby('FUC_NORM')['FECHA_DT'].max().reset_index().rename(columns={'FECHA_DT': 'last_tx_date'})
+    agg_df  = agg_df.merge(last_tx, on='FUC_NORM', how='left')
 agg_df.rename(columns={
     'IND_FRAUDE_sum': 'fraud_count', 'IND_FRAUDE_mean': 'merchant_fraud_rate',
     'IMPORTE_EURO_mean': 'avg_amount', 'IMPORTE_EURO_std': 'std_amount',
@@ -384,7 +389,7 @@ CAT_ONEHOT        = [c for c in ['SEGMENTO']            if c in merch_df.columns
 
 EXCLUDE = {
     'FUC_NORM', 'label', 'merchant_fraud_rate', 'fraud_count',
-    'tx_count', 'merchant_denial_count',
+    'tx_count', 'merchant_denial_count', 'last_tx_date',
 } | set(CAT_TARGET_ENCODE) | set(CAT_ONEHOT) | set(LGBM_FEATS)
 
 NUM_COLS = (
@@ -436,8 +441,18 @@ for col in ['recall', 'precision', 'f2', 'auc_pr', 'auc_roc']:
 # ─── STEP 5: FINAL MODEL (85 % train / 15 % calibration) ─────────────────────
 print('\n[5/8] Training final model...')
 
-X_tr_f, X_cal, y_tr_f, y_cal = train_test_split(
-    X_all, y_all, test_size=0.15, stratify=y_all, random_state=RANDOM_SEED)
+if 'last_tx_date' in merch_df.columns:
+    sorted_idx = merch_df['last_tx_date'].argsort().values
+    n_cal      = int(len(sorted_idx) * 0.15)
+    tr_idx_f   = sorted_idx[:-n_cal]
+    cal_idx    = sorted_idx[-n_cal:]
+    X_tr_f  = X_all.iloc[tr_idx_f]
+    X_cal   = X_all.iloc[cal_idx]
+    y_tr_f  = pd.Series(y_all[tr_idx_f])
+    y_cal   = pd.Series(y_all[cal_idx])
+else:
+    X_tr_f, X_cal, y_tr_f, y_cal = train_test_split(
+        X_all, y_all, test_size=0.15, stratify=y_all, random_state=RANDOM_SEED)
 print(f'   Train {len(y_tr_f):,} (pos={y_tr_f.sum()})  Cal {len(y_cal):,} (pos={y_cal.sum()})')
 
 tr_arr, cal_arr, FEATURE_COLS, loo_enc, ohe_enc, scaler = encode_scale(

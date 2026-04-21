@@ -1,18 +1,16 @@
 """
 Comercia Fraud Detection — Full Training Pipeline
 ==================================================
-LightGBM primary model, stratified random train/val/test split.
+LightGBM primary model, chronological train/val/test split.
 
 NOTE ON SPLIT STRATEGY:
-A stratified random split (70 / 15 / 15) is used rather than a temporal split.
-Fraud detection on card transactions is largely a cross-sectional classification
-problem: the features describing a transaction (channel, geography, velocity,
-amount anomaly) carry the same predictive signal regardless of when the
-transaction occurred — the underlying fraud pattern does not drift the way a
-time-series forecast does.  Temporal splitting would concentrate fraud cases
-(heavily skewed to Oct–Dec 2025) in the test set, leaving fewer than 400
-positive examples in training and severely degrading the model without any
-conceptual benefit.
+A chronological split (70 / 15 / 15 by transaction date) is used so that the
+validation and test sets contain only transactions that occurred AFTER all
+training data.  This simulates real deployment conditions: the model is always
+predicting on future transactions it has never seen.  The main trade-off is
+that later months (Oct–Dec 2025) are heavily skewed toward fraud, so the test
+set has a higher fraud rate than the overall average — metrics on the test set
+are therefore slightly optimistic about real-world precision.
 
 Outputs (all saved to workspace):
   - fraud_model_lgbm.pkl         — trained LightGBM model + threshold
@@ -40,7 +38,7 @@ import lightgbm as lgb
 import joblib
 import category_encoders as ce
 from sklearn.preprocessing   import OneHotEncoder, StandardScaler
-from sklearn.model_selection import train_test_split, StratifiedShuffleSplit
+from sklearn.model_selection import StratifiedKFold
 from sklearn.metrics         import (
     confusion_matrix, precision_recall_curve, roc_auc_score,
     f1_score, recall_score, precision_score, average_precision_score
@@ -64,10 +62,11 @@ OUT_DIR     = str(SCRIPT_DIR / 'outputs')
 RANDOM_SEED = 42
 TARGET      = 'IND_FRAUDE'
 
-# Columns to DROP from feature matrix (IDs + raw date)
-DROP_COLS   = ['OPE_ID', 'FUC_NORM', 'FECHA_DT']
+# Columns to DROP from feature matrix (IDs); FECHA_DT is used for sorting then dropped
+DROP_COLS   = ['OPE_ID', 'FUC_NORM']
+DATE_COL    = 'FECHA_DT'
 
-# Stratified random split ratios
+# Chronological split ratios
 TRAIN_SIZE = 0.70
 VAL_SIZE   = 0.15   # of total; test is the remaining 0.15
 
@@ -146,21 +145,34 @@ print(f'   Loaded {len(df):,} rows × {df.shape[1]} cols  |  RAM: {df.memory_usa
 # all merchants including test set), causing test Recall to drop from 85.8%→79.7%.
 # The two-tier design (transaction model → merchant model) is the correct approach.
 
-# ─────────────────────── STEP 2: STRATIFIED SPLIT ────────────
-print('\n[2/9] Stratified random split (70 / 15 / 15)...')
-y_all = df[TARGET].copy()
-X_all = df.drop(columns=[TARGET] + DROP_COLS)
+# ─────────────────────── STEP 2: CHRONOLOGICAL SPLIT ─────────
+print('\n[2/9] Chronological split (70 / 15 / 15) by transaction date...')
 
-X_tr, X_temp, y_tr, y_temp = train_test_split(
-    X_all, y_all, test_size=0.30, stratify=y_all, random_state=RANDOM_SEED)
-X_val, X_test, y_val, y_test = train_test_split(
-    X_temp, y_temp, test_size=0.50, stratify=y_temp, random_state=RANDOM_SEED)
+df[DATE_COL] = pd.to_datetime(df[DATE_COL], errors='coerce')
+df.sort_values(DATE_COL, inplace=True)
+df.reset_index(drop=True, inplace=True)
 
-X_train, y_train = X_tr.copy(), y_tr.copy()
-del X_tr, y_tr, X_temp, y_temp, df, X_all, y_all
+n       = len(df)
+n_train = int(n * TRAIN_SIZE)
+n_val   = int(n * (TRAIN_SIZE + VAL_SIZE))
 
-for split, y in [('Train', y_train), ('Val', y_val), ('Test', y_test)]:
-    print(f'   {split}: {len(y):>8,} rows  |  fraud: {y.sum():,}  ({y.mean()*100:.3f}%)')
+train_df = df.iloc[:n_train]
+val_df   = df.iloc[n_train:n_val]
+test_df  = df.iloc[n_val:]
+
+y_train = train_df[TARGET].copy()
+y_val   = val_df[TARGET].copy()
+y_test  = test_df[TARGET].copy()
+
+X_train = train_df.drop(columns=[TARGET, DATE_COL] + DROP_COLS)
+X_val   = val_df.drop(columns=[TARGET, DATE_COL] + DROP_COLS)
+X_test  = test_df.drop(columns=[TARGET, DATE_COL] + DROP_COLS)
+
+for split, y, sdf in [('Train', y_train, train_df), ('Val', y_val, val_df), ('Test', y_test, test_df)]:
+    print(f'   {split}: {len(y):>8,} rows  |  fraud: {y.sum():,}  ({y.mean()*100:.3f}%)'
+          f'  |  {sdf[DATE_COL].min().date()} → {sdf[DATE_COL].max().date()}')
+
+del train_df, val_df, test_df, df
 
 # ─────────────────────── STEP 3: DIVISA FREQUENCY GROUPING ──
 print('\n[3/9] DIVISA frequency grouping (top-10 + other)...')
@@ -266,7 +278,6 @@ import gc; gc.collect()
 # Note: LOO target encoding was fit on all of X_train, so there is minor
 # target-encoding leakage across folds — acceptable for a capstone.
 print('\n[7b] 5-fold stratified cross-validation on training set...')
-from sklearn.model_selection import StratifiedKFold
 
 CV_FOLDS = 5
 skf      = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_SEED)
@@ -683,7 +694,7 @@ summary = f"""
 ╠══════════════════════════════════════════════════════════════╣
 ║  Model:          LightGBM (primary candidate)               ║
 ║  Dataset:        merged_features_v2.csv                     ║
-║  Split:          Stratified random 70 / 15 / 15 %          ║
+║  Split:          Chronological 70 / 15 / 15 %              ║
 ║  Test set size:  {total_test:>10,} transactions                   ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  DETECTION PERFORMANCE                                       ║
