@@ -446,10 +446,10 @@ if 'last_tx_date' in merch_df.columns:
     n_cal      = int(len(sorted_idx) * 0.15)
     tr_idx_f   = sorted_idx[:-n_cal]
     cal_idx    = sorted_idx[-n_cal:]
-    X_tr_f  = X_all.iloc[tr_idx_f]
-    X_cal   = X_all.iloc[cal_idx]
-    y_tr_f  = pd.Series(y_all[tr_idx_f])
-    y_cal   = pd.Series(y_all[cal_idx])
+    X_tr_f  = X_all.iloc[tr_idx_f].reset_index(drop=True)
+    X_cal   = X_all.iloc[cal_idx].reset_index(drop=True)
+    y_tr_f  = pd.Series(y_all[tr_idx_f]).reset_index(drop=True)
+    y_cal   = pd.Series(y_all[cal_idx]).reset_index(drop=True)
 else:
     X_tr_f, X_cal, y_tr_f, y_cal = train_test_split(
         X_all, y_all, test_size=0.15, stratify=y_all, random_state=RANDOM_SEED)
@@ -826,8 +826,11 @@ with open(OUT_RESULTS / 'merchant_business_impact_summary.txt', 'w') as f:
 
 # ─── SAVE MERCHANT SCORES (for use as feature in LightGBM tier 1) ───────────
 print('\nSaving merchant risk scores for tier-1 feedback...')
-all_arr_enc, _, _, _, _, _ = encode_scale(
-    X_all, y_all, X_all, NUM_COLS, CAT_TARGET_ENCODE, CAT_ONEHOT)
+# Fit encoders on training split (same as model training) and transform all merchants.
+# Using X_all as the fit base would re-fit OHE on unseen categories, producing a
+# different feature count than the model expects.
+_, all_arr_enc, _, _, _, _ = encode_scale(
+    X_tr_f, y_tr_f, merch_df.copy(), NUM_COLS, CAT_TARGET_ENCODE, CAT_ONEHOT)
 all_loader = DataLoader(MerchantDataset(all_arr_enc, y_all), batch_size=256, shuffle=False)
 all_probs_cal, _ = get_probs(all_loader, model, temperature=T)
 merchant_scores = pd.DataFrame({
