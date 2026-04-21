@@ -441,8 +441,21 @@ for col in ['recall', 'precision', 'f2', 'auc_pr', 'auc_roc']:
 # ─── STEP 5: FINAL MODEL (85 % train / 15 % calibration) ─────────────────────
 print('\n[5/8] Training final model...')
 
-X_tr_f, X_cal, y_tr_f, y_cal = train_test_split(
-    X_all, y_all, test_size=0.15, stratify=y_all, random_state=RANDOM_SEED)
+if 'last_tx_date' in merch_df.columns:
+    sorted_idx = merch_df['last_tx_date'].argsort().values
+    n_cal      = int(len(sorted_idx) * 0.15)
+    tr_idx_f   = sorted_idx[:-n_cal]
+    cal_idx    = sorted_idx[-n_cal:]
+    X_tr_f  = X_all.iloc[tr_idx_f].reset_index(drop=True)
+    X_cal   = X_all.iloc[cal_idx].reset_index(drop=True)
+    y_tr_f  = pd.Series(y_all[tr_idx_f]).reset_index(drop=True)
+    y_cal   = pd.Series(y_all[cal_idx]).reset_index(drop=True)
+    train_end = str(merch_df["last_tx_date"].iloc[sorted_idx[-n_cal-1]])[:10]
+    cal_start = str(merch_df["last_tx_date"].iloc[sorted_idx[-n_cal]])[:10]
+    print(f'   Chronological split by last_tx_date  (train last={train_end}  cal from={cal_start})')
+else:
+    X_tr_f, X_cal, y_tr_f, y_cal = train_test_split(
+        X_all, y_all, test_size=0.15, stratify=y_all, random_state=RANDOM_SEED)
 print(f'   Train {len(y_tr_f):,} (pos={y_tr_f.sum()})  Cal {len(y_cal):,} (pos={y_cal.sum()})')
 
 tr_arr, cal_arr, FEATURE_COLS, loo_enc, ohe_enc, scaler = encode_scale(
