@@ -11,19 +11,19 @@
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Recall (fraud cases caught):   56.8%                  ║
 ║  Precision (alert accuracy):     3.5%                  ║
-║  F2 Score:                     0.1413                 ║
+║  F2 Score:                     0.1417                 ║
 ║  AUC-PR:                       0.0304                 ║
 ║  Fraud cases caught (TP):           142                      ║
 ║  Fraud cases missed (FN):           108                      ║
-║  False alarms raised (FP):        3,881                      ║
-║  False alarms / 1,000 txns:       14.78                      ║
+║  False alarms raised (FP):        3,870                      ║
+║  False alarms / 1,000 txns:       14.74                      ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  FINANCIAL IMPACT ESTIMATE (avg fraud txn ≈ €180)         ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Estimated fraud value caught:  €    25,560            ║
 ║  Estimated missed fraud cost:   €    19,440            ║
-║  Alert investigation cost:      €    60,345            ║
-║  Estimated net benefit:         €   -34,785            ║
+║  Alert investigation cost:      €    60,180            ║
+║  Estimated net benefit:         €   -34,620            ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  TOP-K ALERT RANKING — FINANCIAL IMPACT PER OPERATING POINT ║
 ║  (avg fraud €180  |  €15 per alert reviewed)                   ║
@@ -44,12 +44,12 @@
 ║  AUC-PR:    0.2380 ± 0.0129                   ║
 ║  AUC-ROC:   0.9757 ± 0.0027                   ║
 ╠══════════════════════════════════════════════════════════════╣
-║  CALIBRATION  (Temperature scaling T=1.1577)              ║
+║  CALIBRATION  T=1.1577  |  Prior shift=-1.7168        ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Val  Recall:    70.2%   |   Test Recall:     56.8%   ║
 ║  Val  Precision:  4.2%   |   Test Precision:   3.5%   ║
-║  Val  F2:       0.1685   |   Test F2:        0.1413   ║
+║  Val  F2:       0.1696   |   Test F2:        0.1417   ║
 ║  Val  AUC-PR:   0.0618   |   Test AUC-PR:    0.0304   ║
 ╚══════════════════════════════════════════════════════════════╝

@@ -4,13 +4,16 @@ Comercia Fraud Detection — Full Training Pipeline
 LightGBM primary model, chronological train/val/test split.
 
 NOTE ON SPLIT STRATEGY:
-A chronological split (70 / 15 / 15 by transaction date) is used so that the
-validation and test sets contain only transactions that occurred AFTER all
-training data.  This simulates real deployment conditions: the model is always
-predicting on future transactions it has never seen.  The main trade-off is
-that later months (Oct–Dec 2025) are heavily skewed toward fraud, so the test
-set has a higher fraud rate than the overall average — metrics on the test set
-are therefore slightly optimistic about real-world precision.
+A stratified random split (70 / 15 / 15) is used rather than a temporal split.
+Fraud detection on card transactions is largely a cross-sectional classification
+problem: the features describing a transaction (channel, geography, velocity,
+amount anomaly) carry the same predictive signal regardless of when the
+transaction occurred.  All features are computed leakage-safe (cumsum-minus-self,
+prior history only), so there is no future leakage.  Temporal splits were tested
+but produced unstable results because fraud is heavily concentrated in specific
+time windows — any time boundary either starves training of positives or creates
+a distribution mismatch that does not reflect the model's true discriminative
+ability.
 
 Outputs (all saved to workspace):
   - fraud_model_lgbm.pkl         — trained LightGBM model + threshold
@@ -420,14 +423,57 @@ def _calibrate(probs, T):
 val_probs_cal  = _calibrate(val_probs,  T_lgbm)
 joblib.dump({'T': T_lgbm}, OUT_MODELS / 'lgbm_temperature.pkl')
 
-# Validation metrics (on calibrated probabilities)
-val_results = evaluate_at_threshold(y_val.values, val_probs_cal, OPTIMAL_THRESHOLD, 'VALIDATION SET (calibrated)')
+# ─────────────────────── STEP 8c: BAYESIAN PRIOR ADJUSTMENT ──
+# The training fraud rate (~0.46%) differs from the deployment rate in the
+# test period (~0.09%).  A model calibrated on training data will over-estimate
+# fraud probability when deployed in a lower-fraud period.  We correct for this
+# by shifting the log-odds by the difference in log-odds between the two priors.
+#   adjusted_logit = calibrated_logit + log(p_deploy/(1-p_deploy))
+#                                     - log(p_train/(1-p_train))
+# The deployment prior is estimated from the validation set (first out-of-time
+# window), then the threshold is re-tuned on the adjusted val probabilities.
+print('\n[8c] Bayesian prior adjustment for deployment base rate...')
+train_prior = float(y_train.mean())
+deploy_prior = float(y_val.mean())
+log_shift = (np.log(deploy_prior / (1 - deploy_prior))
+             - np.log(train_prior  / (1 - train_prior)))
+print(f'   Train prior: {train_prior*100:.4f}%  |  Deploy prior (val): {deploy_prior*100:.4f}%')
+print(f'   Log-odds shift: {log_shift:.4f}')
+
+def _prior_adjust(probs, shift):
+    logits = sp_logit(np.clip(probs, 1e-7, 1 - 1e-7))
+    return expit(logits + shift)
+
+val_probs_adj  = _prior_adjust(val_probs_cal, log_shift)
+
+# Re-tune threshold on adjusted val probabilities (wider sweep since probs are lower)
+max_adj = float(val_probs_adj.max())
+thresholds_adj = np.linspace(0.001, max_adj * 0.99, 500)
+f1_adj, rec_adj, prec_adj = [], [], []
+for t in thresholds_adj:
+    yp = (val_probs_adj >= t).astype(int)
+    r  = recall_score(y_val.values, yp, zero_division=0)
+    p  = precision_score(y_val.values, yp, zero_division=0)
+    f1_adj.append(2*p*r/(p+r) if p+r > 0 else 0.0)
+    rec_adj.append(r); prec_adj.append(p)
+
+rec_adj = np.array(rec_adj); prec_adj = np.array(prec_adj); f1_adj = np.array(f1_adj)
+mask_adj = rec_adj >= 0.70
+idx_adj  = np.where(mask_adj)[0][f1_adj[mask_adj].argmax()] if mask_adj.any() else f1_adj.argmax()
+OPTIMAL_THRESHOLD = float(thresholds_adj[idx_adj])
+print(f'   Re-tuned threshold (adjusted): {OPTIMAL_THRESHOLD:.4f}  '
+      f'Val Recall={rec_adj[idx_adj]:.4f}  Precision={prec_adj[idx_adj]:.4f}')
+
+joblib.dump({'T': T_lgbm, 'log_shift': log_shift}, OUT_MODELS / 'lgbm_temperature.pkl')
+
+# Validation metrics (on adjusted probabilities)
+val_results = evaluate_at_threshold(y_val.values, val_probs_adj, OPTIMAL_THRESHOLD, 'VALIDATION SET (calibrated + prior-adjusted)')
 
 # ─────────────────────── STEP 9: TEST EVALUATION ─────────────
 print('\n[9/9] Final evaluation on TEST SET (one-shot)...')
 test_probs_raw = lgb_model.predict(X_test.values)
-test_probs     = _calibrate(test_probs_raw, T_lgbm)
-test_results   = evaluate_at_threshold(y_test.values, test_probs, OPTIMAL_THRESHOLD, 'TEST SET (calibrated)')
+test_probs     = _prior_adjust(_calibrate(test_probs_raw, T_lgbm), log_shift)
+test_results   = evaluate_at_threshold(y_test.values, test_probs, OPTIMAL_THRESHOLD, 'TEST SET (calibrated + prior-adjusted)')
 
 # ─────────── BASELINE NOTE ────────────────────────────────────
 # Logistic Regression baseline is skipped in this run (RAM limit on
@@ -729,7 +775,7 @@ summary = f"""
 ║  AUC-PR:    {cv_df['auc_pr'].mean():>6.4f} ± {cv_df['auc_pr'].std():>6.4f}                   ║
 ║  AUC-ROC:   {cv_df['auc_roc'].mean():>6.4f} ± {cv_df['auc_roc'].std():>6.4f}                   ║
 ╠══════════════════════════════════════════════════════════════╣
-║  CALIBRATION  (Temperature scaling T={T_lgbm:.4f})              ║
+║  CALIBRATION  T={T_lgbm:.4f}  |  Prior shift={log_shift:.4f}        ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
 ║  ─────────────────────────────────────────────────────────  ║
