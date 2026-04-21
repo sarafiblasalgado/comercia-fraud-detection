@@ -1,2 +1,2 @@
 Model,Threshold,Val_Recall,Val_Precision,Val_F2,Val_AUC_PR,Test_Recall,Test_Precision,Test_F2,Test_AUC_PR,TP,FP,FN,TN
-LightGBM (Primary),0.505,0.8626,0.1315,0.4084,0.2409,0.8537,0.1302,0.4044,0.2366,782,5222,134,256427
+LightGBM (Primary),0.505,0.855,0.1347,0.4131,0.2341,0.8581,0.1351,0.4144,0.2419,786,5034,130,256615

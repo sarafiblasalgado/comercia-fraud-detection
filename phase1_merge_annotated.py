@@ -9,7 +9,7 @@ PURPOSE:
     denial history, and behavioural features.
 
 OUTPUT:
-    merged_features_v2.csv  — the final feature table (1,750,432 rows × 46 cols)
+    merged_features_v2.csv  — the final feature table (1,750,432 rows × 51 cols)
     merge_audit_log.txt     — a timestamped log of every step and quality check
 
 HOW TO READ THIS FILE:
@@ -405,6 +405,51 @@ log("PAN velocity complete.")
 
 
 # =============================================================================
+# STEP C-2b — CARD-LEVEL BEHAVIOURAL DRIFT FEATURES  (LEAKAGE-SAFE)
+#
+# The existing PAN features only count transactions (velocity).
+# These features capture *what is unusual for this card*:
+#   pan_avg_amt_hist    — card's historical average amount
+#   pan_std_amt_hist    — card's historical std of amounts
+#   pan_amount_zscore   — how unusual is this amount for THIS card
+#                         (complements amount_zscore which is merchant-relative)
+#   pan_new_merchant    — 1 if this card has never transacted at this merchant before
+#   pan_new_currency    — 1 if this card has never transacted in this currency before
+#
+# All use the "cumsum minus self" trick — no future information used.
+# =============================================================================
+log(""); log("STEP C-2b — Card-level behavioural drift features")
+
+# df is already sorted by [PAN, FECHA_DT] from Step C-2 — no re-sort needed
+cs_pan_amt  = df.groupby("PAN")["IMPORTE_EURO"].cumsum() - df["IMPORTE_EURO"]
+cs_pan_sq   = df.groupby("PAN")["IMPORTE_EURO"].transform(lambda x: (x**2).cumsum()) - df["IMPORTE_EURO"]**2
+n_pan       = df["pan_tx_count_hist"].replace(0, np.nan)
+
+pan_avg     = (cs_pan_amt / n_pan).fillna(0)
+pan_esq     = (cs_pan_sq  / n_pan).fillna(0)
+pan_var     = (pan_esq - pan_avg**2).clip(lower=0)
+df["pan_avg_amt_hist"] = pan_avg
+df["pan_std_amt_hist"] = np.sqrt(pan_var)
+df["pan_amount_zscore"] = (
+    (df["IMPORTE_EURO"] - pan_avg) / df["pan_std_amt_hist"].replace(0, np.nan)
+).fillna(0)
+
+# First time this card appears at this merchant (prior transactions = 0)
+df["pan_new_merchant"] = (
+    df.groupby(["PAN", "FUC_NORM"]).cumcount() == 0
+).astype("int8")
+
+# First time this card is used with this currency
+df["pan_new_currency"] = (
+    df.groupby(["PAN", "DIVISA"]).cumcount() == 0
+).astype("int8")
+
+del cs_pan_amt, cs_pan_sq, n_pan, pan_avg, pan_esq, pan_var
+gc.collect()
+log("Card-level drift features complete.")
+
+
+# =============================================================================
 # STEP C-3 — JOIN DENIAL STATS
 #
 # Now that the main feature table is built, we attach the denial aggregates
@@ -605,7 +650,14 @@ FEATURE_COLS = [
     "merchant_amount_cv_hist",   # coefficient of variation of amounts (historical)
 
     # ── Amount anomaly (leakage-safe, derived from historical merchant stats) ─
-    "amount_zscore",   # how many std deviations this amount is from merchant history
+    "amount_zscore",      # how many std deviations this amount is from merchant history
+
+    # ── Card-level behavioural drift (leakage-safe) ───────────────────────────
+    "pan_avg_amt_hist",   # card's historical average amount
+    "pan_std_amt_hist",   # card's historical std of amounts
+    "pan_amount_zscore",  # how unusual this amount is for THIS card (card-relative)
+    "pan_new_merchant",   # 1 = first time this card transacts at this merchant
+    "pan_new_currency",   # 1 = first time this card transacts in this currency
 
     # ── Isolation Forest anomaly score (unsupervised, no leakage) ─────────────
     "anomaly_score",   # IF decision_function: more negative = more anomalous

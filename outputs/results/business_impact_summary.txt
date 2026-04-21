@@ -9,37 +9,47 @@
 ╠══════════════════════════════════════════════════════════════╣
 ║  DETECTION PERFORMANCE                                       ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Recall (fraud cases caught):   85.4%                  ║
-║  Precision (alert accuracy):    13.0%                  ║
-║  F2 Score:                     0.4044                 ║
-║  AUC-PR:                       0.2366                 ║
-║  Fraud cases caught (TP):           782                      ║
-║  Fraud cases missed (FN):           134                      ║
-║  False alarms raised (FP):        5,222                      ║
-║  False alarms / 1,000 txns:       19.89                      ║
+║  Recall (fraud cases caught):   85.8%                  ║
+║  Precision (alert accuracy):    13.5%                  ║
+║  F2 Score:                     0.4144                 ║
+║  AUC-PR:                       0.2419                 ║
+║  Fraud cases caught (TP):           786                      ║
+║  Fraud cases missed (FN):           130                      ║
+║  False alarms raised (FP):        5,034                      ║
+║  False alarms / 1,000 txns:       19.17                      ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  FINANCIAL IMPACT ESTIMATE (avg fraud txn ≈ €180)         ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Estimated fraud value caught:  €   140,760            ║
-║  Estimated missed fraud cost:   €    24,120            ║
-║  Alert investigation cost:      €    90,060            ║
-║  Estimated net benefit:         €    50,700            ║
+║  Estimated fraud value caught:  €   141,480            ║
+║  Estimated missed fraud cost:   €    23,400            ║
+║  Alert investigation cost:      €    87,300            ║
+║  Estimated net benefit:         €    54,180            ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  TOP-K ALERT RANKING — FINANCIAL IMPACT PER OPERATING POINT ║
 ║  (avg fraud €180  |  €15 per alert reviewed)                   ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║   K    Prec   Rec  Fraud  Val caught  Review cost  Net €   ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  100     35%    4%     35  €    6,300   €   1,500  €  4,800  ║
-║  250     33%    9%     83  €   14,940   €   3,750  € 11,190  ║
-║  500     33%   18%    163  €   29,340   €   7,500  € 21,840  ║
-║  1,000   29%   32%    292  €   52,560   €  15,000  € 37,560  ║
-║  2,000   23%   51%    467  €   84,060   €  30,000  € 54,060  ║
+║  100     38%    4%     38  €    6,840   €   1,500  €  5,340  ║
+║  250     36%   10%     91  €   16,380   €   3,750  € 12,630  ║
+║  500     33%   18%    166  €   29,880   €   7,500  € 22,380  ║
+║  1,000   29%   32%    290  €   52,200   €  15,000  € 37,200  ║
+║  2,000   23%   51%    465  €   83,700   €  30,000  € 53,700  ║
+╠══════════════════════════════════════════════════════════════╣
+║  CROSS-VALIDATION (5 folds on training set)                  ║
+║  ─────────────────────────────────────────────────────────  ║
+║  Recall:      81.8% ±  1.9%                        ║
+║  Precision:    8.9% ±  4.6%                        ║
+║  F1 Score:  0.1572 ± 0.0743                   ║
+║  AUC-PR:    0.1603 ± 0.0380                   ║
+║  AUC-ROC:   0.8976 ± 0.0644                   ║
+╠══════════════════════════════════════════════════════════════╣
+║  CALIBRATION  (Temperature scaling T=1.7065)              ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Val  Recall:    86.3%   |   Test Recall:     85.4%   ║
-║  Val  Precision: 13.1%   |   Test Precision:  13.0%   ║
-║  Val  F2:       0.4084   |   Test F2:        0.4044   ║
-║  Val  AUC-PR:   0.2409   |   Test AUC-PR:    0.2366   ║
+║  Val  Recall:    85.5%   |   Test Recall:     85.8%   ║
+║  Val  Precision: 13.5%   |   Test Precision:  13.5%   ║
+║  Val  F2:       0.4131   |   Test F2:        0.4144   ║
+║  Val  AUC-PR:   0.2341   |   Test AUC-PR:    0.2419   ║
 ╚══════════════════════════════════════════════════════════════╝

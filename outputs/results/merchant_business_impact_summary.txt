@@ -5,31 +5,31 @@
 ║  Model:          Merchant-Level Neural Network v2 (PyTorch) ║
 ║  Architecture:   MLP  53 → 128 → 64 → 32 → 1             ║
 ║  LightGBM feats: YES — 4 features added                    ║
-║  Calibration:    Temperature scaling  T = 2.6519           ║
+║  Calibration:    Temperature scaling  T = 1.9200           ║
 ║  CV folds:       5                                          ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  CROSS-VALIDATION (mean ± std, 5 folds)                    ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Recall:      93.5% ±  4.4%                       ║
-║  Precision:   16.4% ±  3.4%                       ║
-║  F1 Score:   0.2777 ± 0.0488                      ║
-║  AUC-PR:     0.7570 ± 0.0886                      ║
+║  Recall:      89.7% ±  8.7%                       ║
+║  Precision:   20.8% ± 10.3%                       ║
+║  F1 Score:   0.3248 ± 0.1199                      ║
+║  AUC-PR:     0.8096 ± 0.0518                      ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  CALIBRATION SET PERFORMANCE                                 ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Recall (high-risk merchants caught):  75.0%             ║
-║  Precision (flag accuracy):            81.8%             ║
-║  F1 Score:                            0.7826              ║
-║  AUC-PR:                              0.8266              ║
-║  AUC-ROC:                             0.9938              ║
+║  Precision (flag accuracy):            64.3%             ║
+║  F1 Score:                            0.6923              ║
+║  AUC-PR:                              0.7639              ║
+║  AUC-ROC:                             0.9931              ║
 ║  High-risk caught (TP):            9                      ║
 ║  High-risk missed (FN):            3                      ║
-║  False alarms (FP):                2                      ║
+║  False alarms (FP):                5                      ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  FINANCIAL IMPACT ESTIMATE                                   ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Est. fraud losses prevented:   €    45,000            ║
 ║  Est. missed fraud losses:      €    15,000            ║
-║  Merchant investigation cost:   €     5,500            ║
-║  Estimated net benefit:         €    39,500            ║
+║  Merchant investigation cost:   €     7,000            ║
+║  Estimated net benefit:         €    38,000            ║
 ╚══════════════════════════════════════════════════════════════╝

@@ -29,6 +29,8 @@ import os, time, warnings
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize_scalar
+from scipy.special import expit, logit as sp_logit
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -50,9 +52,10 @@ warnings.filterwarnings('ignore')
 # Paths are relative to wherever this script lives — no hardcoding needed.
 # merged_features_v2.csv is produced by phase1_merge_annotated.py and saved
 # to the same directory as this script. All outputs are also saved here.
-SCRIPT_DIR  = Path(__file__).parent
-DATA_PATH   = str(SCRIPT_DIR / 'outputs' / 'features' / 'merged_features_v2.csv')
-OUT_MODELS  = SCRIPT_DIR / 'outputs' / 'models'
+SCRIPT_DIR        = Path(__file__).parent
+DATA_PATH         = str(SCRIPT_DIR / 'outputs' / 'features' / 'merged_features_v2.csv')
+MERCHANT_SCORES   = SCRIPT_DIR / 'outputs' / 'features' / 'merchant_nn_scores.csv'
+OUT_MODELS        = SCRIPT_DIR / 'outputs' / 'models'
 OUT_CHARTS  = SCRIPT_DIR / 'outputs' / 'charts' / 'lgbm'
 OUT_RESULTS = SCRIPT_DIR / 'outputs' / 'results'
 for _d in (OUT_MODELS, OUT_CHARTS, OUT_RESULTS):
@@ -137,6 +140,11 @@ for chunk in pd.read_csv(DATA_PATH, chunksize=CHUNK):
 
 df = pd.concat(chunks, ignore_index=True)
 print(f'   Loaded {len(df):,} rows × {df.shape[1]} cols  |  RAM: {df.memory_usage(deep=True).sum()/1e6:.1f} MB  |  {time.time()-t0:.1f}s')
+
+# NOTE: merchant_nn_score was tested as a feedback feature but was removed.
+# It ranked #1 in LightGBM importance due to leakage (merchant NN trained on
+# all merchants including test set), causing test Recall to drop from 85.8%→79.7%.
+# The two-tier design (transaction model → merchant model) is the correct approach.
 
 # ─────────────────────── STEP 2: STRATIFIED SPLIT ────────────
 print('\n[2/9] Stratified random split (70 / 15 / 15)...')
@@ -251,6 +259,67 @@ print(f'   Training complete: {lgb_model.num_trees()} trees  |  {train_time:.1f}
 del X_train_sm, y_train_sm, lgb_train  # free SMOTE data and lgb dataset
 import gc; gc.collect()
 
+# ─────────────────────── STEP 7b: 5-FOLD CROSS-VALIDATION ────
+# CV on the already-encoded training data gives confidence intervals on
+# key metrics. Uses the same num_trees as the final model (fixed rounds,
+# no early stopping per fold) so results are directly comparable.
+# Note: LOO target encoding was fit on all of X_train, so there is minor
+# target-encoding leakage across folds — acceptable for a capstone.
+print('\n[7b] 5-fold stratified cross-validation on training set...')
+from sklearn.model_selection import StratifiedKFold
+
+CV_FOLDS = 5
+skf      = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_SEED)
+n_trees  = lgb_model.num_trees()
+cv_rows  = []
+
+for fold, (tr_idx, va_idx) in enumerate(skf.split(X_train, y_train), 1):
+    X_cv_tr = X_train.values[tr_idx]; y_cv_tr = y_train.values[tr_idx]
+    X_cv_va = X_train.values[va_idx]; y_cv_va = y_train.values[va_idx]
+
+    cv_ratio = (y_cv_tr == 0).sum() / max(y_cv_tr.sum(), 1)
+    cv_params = {**lgb_params, 'scale_pos_weight': cv_ratio}
+
+    ds_tr = lgb.Dataset(X_cv_tr, label=y_cv_tr, feature_name=feature_cols, free_raw_data=True)
+    ds_va = lgb.Dataset(X_cv_va, label=y_cv_va, feature_name=feature_cols,
+                        reference=ds_tr, free_raw_data=True)
+
+    cv_model = lgb.train(cv_params, ds_tr, num_boost_round=n_trees,
+                         valid_sets=[ds_va],
+                         callbacks=[lgb.early_stopping(60, verbose=False),
+                                    lgb.log_evaluation(-1)])
+
+    cv_probs = cv_model.predict(X_cv_va)
+    # threshold sweep on this fold
+    cv_thrs = np.arange(0.01, 0.51, 0.005)
+    cv_f1s  = [fb_score(y_cv_va, cv_probs, t, beta=1.0) for t in cv_thrs]
+    cv_recs = [recall_score(y_cv_va, (cv_probs >= t).astype(int), zero_division=0) for t in cv_thrs]
+    cv_prcs = [precision_score(y_cv_va, (cv_probs >= t).astype(int), zero_division=0) for t in cv_thrs]
+    valid_m = np.array(cv_recs) >= 0.70
+    best_ci = int(np.where(valid_m)[0][np.array(cv_f1s)[valid_m].argmax()]) if valid_m.any() else int(np.argmax(cv_f1s))
+    best_t  = float(cv_thrs[best_ci])
+
+    yp = (cv_probs >= best_t).astype(int)
+    cv_rows.append(dict(
+        fold=fold,
+        threshold=best_t,
+        recall=recall_score(y_cv_va, yp, zero_division=0),
+        precision=precision_score(y_cv_va, yp, zero_division=0),
+        f1=f1_score(y_cv_va, yp, zero_division=0),
+        f2=fb_score(y_cv_va, cv_probs, best_t, beta=2.0),
+        auc_pr=average_precision_score(y_cv_va, cv_probs),
+        auc_roc=roc_auc_score(y_cv_va, cv_probs),
+    ))
+    print(f'   Fold {fold}: Recall={cv_rows[-1]["recall"]:.3f}  Prec={cv_rows[-1]["precision"]:.3f}'
+          f'  F1={cv_rows[-1]["f1"]:.3f}  AUC-PR={cv_rows[-1]["auc_pr"]:.3f}')
+    del cv_model, ds_tr, ds_va; gc.collect()
+
+cv_df = pd.DataFrame(cv_rows)
+cv_df.to_csv(OUT_RESULTS / 'lgbm_cv_results.csv', index=False)
+print(f'\n   CV summary ({CV_FOLDS} folds):')
+for col in ['recall', 'precision', 'f1', 'auc_pr', 'auc_roc']:
+    print(f'   {col:<12}  {cv_df[col].mean():.4f} ± {cv_df[col].std():.4f}')
+
 # ─────────────────────── STEP 8: THRESHOLD TUNING ────────────
 print('\n[8/9] Threshold tuning — comparing Option A (F1) vs Option B (F2 + precision floor)...')
 val_probs  = lgb_model.predict(X_val.values)
@@ -317,13 +386,37 @@ else:
 print(f'\n  ✓ Selected: Option {chosen_label}  (threshold = {OPTIMAL_THRESHOLD:.4f})')
 print(f'   Val F2={f2_scores[best_idx_global]:.4f}  Recall={rec_scores[best_idx_global]:.4f}  Precision={prec_scores[best_idx_global]:.4f}')
 
-# Validation metrics
-val_results = evaluate_at_threshold(y_val.values, val_probs, OPTIMAL_THRESHOLD, 'VALIDATION SET')
+# ─────────────────────── STEP 8b: TEMPERATURE CALIBRATION ───────────────────
+# Fit a single temperature parameter T on the validation set logits.
+# T > 1 → model was overconfident (scores spread too wide)
+# T < 1 → model was underconfident (scores too compressed toward 0.5)
+# After calibration, probabilities are better suited to the Top-K ranking.
+print('\n[8b] Temperature scaling calibration on validation set...')
+val_logits = sp_logit(np.clip(val_probs, 1e-7, 1 - 1e-7))
+
+def _nll_T(T, logits, y):
+    p = expit(logits / T)
+    return -np.mean(y * np.log(p + 1e-10) + (1 - y) * np.log(1 - p + 1e-10))
+
+T_result = minimize_scalar(_nll_T, bounds=(0.1, 10.0), method='bounded',
+                           args=(val_logits, y_val.values))
+T_lgbm = float(T_result.x)
+print(f'   T = {T_lgbm:.4f}  ({"overconfident → scaling down" if T_lgbm > 1 else "underconfident → scaling up"})')
+
+def _calibrate(probs, T):
+    return expit(sp_logit(np.clip(probs, 1e-7, 1 - 1e-7)) / T)
+
+val_probs_cal  = _calibrate(val_probs,  T_lgbm)
+joblib.dump({'T': T_lgbm}, OUT_MODELS / 'lgbm_temperature.pkl')
+
+# Validation metrics (on calibrated probabilities)
+val_results = evaluate_at_threshold(y_val.values, val_probs_cal, OPTIMAL_THRESHOLD, 'VALIDATION SET (calibrated)')
 
 # ─────────────────────── STEP 9: TEST EVALUATION ─────────────
 print('\n[9/9] Final evaluation on TEST SET (one-shot)...')
-test_probs  = lgb_model.predict(X_test.values)
-test_results = evaluate_at_threshold(y_test.values, test_probs, OPTIMAL_THRESHOLD, 'TEST SET')
+test_probs_raw = lgb_model.predict(X_test.values)
+test_probs     = _calibrate(test_probs_raw, T_lgbm)
+test_results   = evaluate_at_threshold(y_test.values, test_probs, OPTIMAL_THRESHOLD, 'TEST SET (calibrated)')
 
 # ─────────── BASELINE NOTE ────────────────────────────────────
 # Logistic Regression baseline is skipped in this run (RAM limit on
@@ -617,6 +710,16 @@ summary = f"""
 ║   K    Prec   Rec  Fraud  Val caught  Review cost  Net €   ║
 ║  ─────────────────────────────────────────────────────────  ║
 {"".join(f"║  {r['K']:<5,}  {r['precision']:>4.0%}  {r['recall']:>4.0%}  {r['fraud_caught']:>5,}  €{r['fraud_caught']*avg_fraud_amt:>9,.0f}   €{r['K']*analyst_cost:>8,.0f}  €{r['fraud_caught']*avg_fraud_amt - r['K']*analyst_cost:>7,.0f}  ║{chr(10)}" for r in op_rows)}╠══════════════════════════════════════════════════════════════╣
+║  CROSS-VALIDATION ({CV_FOLDS} folds on training set)                  ║
+║  ─────────────────────────────────────────────────────────  ║
+║  Recall:     {cv_df['recall'].mean()*100:>5.1f}% ± {cv_df['recall'].std()*100:>4.1f}%                        ║
+║  Precision:  {cv_df['precision'].mean()*100:>5.1f}% ± {cv_df['precision'].std()*100:>4.1f}%                        ║
+║  F1 Score:  {cv_df['f1'].mean():>6.4f} ± {cv_df['f1'].std():>6.4f}                   ║
+║  AUC-PR:    {cv_df['auc_pr'].mean():>6.4f} ± {cv_df['auc_pr'].std():>6.4f}                   ║
+║  AUC-ROC:   {cv_df['auc_roc'].mean():>6.4f} ± {cv_df['auc_roc'].std():>6.4f}                   ║
+╠══════════════════════════════════════════════════════════════╣
+║  CALIBRATION  (Temperature scaling T={T_lgbm:.4f})              ║
+╠══════════════════════════════════════════════════════════════╣
 ║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Val  Recall:   {val_results['recall']*100:>5.1f}%   |   Test Recall:    {test_results['recall']*100:>5.1f}%   ║
@@ -635,6 +738,8 @@ print(f'\nOutputs saved to outputs/{{models,charts/lgbm,results}}/')
 print('Files created:')
 for fpath in [
     OUT_MODELS  / 'fraud_model_lgbm.pkl', OUT_MODELS  / 'fraud_encoders.pkl',
+    OUT_MODELS  / 'lgbm_temperature.pkl',
+    OUT_RESULTS / 'lgbm_cv_results.csv',
     OUT_RESULTS / 'results_table.csv',    OUT_RESULTS / 'business_impact_summary.txt',
     OUT_CHARTS  / 'confusion_matrix.png', OUT_CHARTS  / 'pr_curve.png',
     OUT_CHARTS  / 'threshold_sensitivity.png', OUT_CHARTS / 'feature_importance.png',

@@ -809,10 +809,25 @@ with open(OUT_RESULTS / 'merchant_business_impact_summary.txt', 'w') as f:
     f.write(summary)
 
 
+# ─── SAVE MERCHANT SCORES (for use as feature in LightGBM tier 1) ───────────
+print('\nSaving merchant risk scores for tier-1 feedback...')
+all_arr_enc, _, _, _, _, _ = encode_scale(
+    X_all, y_all, X_all, NUM_COLS, CAT_TARGET_ENCODE, CAT_ONEHOT)
+all_loader = DataLoader(MerchantDataset(all_arr_enc, y_all), batch_size=256, shuffle=False)
+all_probs_cal, _ = get_probs(all_loader, model, temperature=T)
+merchant_scores = pd.DataFrame({
+    'FUC_NORM':          merch_df['FUC_NORM'].values,
+    'merchant_nn_score': all_probs_cal,
+})
+merchant_scores.to_csv(OUT_FEAT / 'merchant_nn_scores.csv', index=False)
+print(f'   Saved: merchant_nn_scores.csv  ({len(merchant_scores):,} merchants)')
+
+
 # ─── DONE ────────────────────────────────────────────────────────────────────
 print(f'\nOutputs saved to outputs/{{models,charts/merchant_nn,results,features}}/')
 for fpath in [
     OUT_FEAT    / 'merchant_features.csv',
+    OUT_FEAT    / 'merchant_nn_scores.csv',
     OUT_MODELS  / 'merchant_nn_model.pt',    OUT_MODELS  / 'merchant_nn_encoders.pkl',
     OUT_MODELS  / 'merchant_nn_temperature.pt',
     OUT_RESULTS / 'merchant_cv_results.csv', OUT_RESULTS / 'merchant_results_table.csv',
