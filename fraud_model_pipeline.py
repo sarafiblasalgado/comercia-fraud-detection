@@ -27,6 +27,8 @@ Outputs (all saved to workspace):
 """
 
 import os, time, warnings
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 from pathlib import Path
 import numpy as np
 import pandas as pd
