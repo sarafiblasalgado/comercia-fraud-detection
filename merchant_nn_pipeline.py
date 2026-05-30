@@ -65,7 +65,7 @@ warnings.filterwarnings('ignore')
 
 # ─── CONFIG ──────────────────────────────────────────────────────────────────
 SCRIPT_DIR    = Path(__file__).parent
-DATA_PATH     = SCRIPT_DIR / 'outputs' / 'features' / 'merged_features_v2.csv'
+DATA_PATH     = SCRIPT_DIR / 'outputs' / 'features' / 'merged_features_v3.csv'
 LGBM_MODEL    = SCRIPT_DIR / 'outputs' / 'models' / 'fraud_model_lgbm.pkl'
 LGBM_ENCODERS = SCRIPT_DIR / 'outputs' / 'models' / 'fraud_encoders.pkl'
 OUT_MODELS    = SCRIPT_DIR / 'outputs' / 'models'
@@ -307,6 +307,8 @@ STATIC_COLS = [c for c in [
     'merchant_age_days', 'IS_MERCHANT_UNKNOWN', 'merchant_has_denials',
     'merchant_denial_count', 'merchant_denial_amt_mean', 'merchant_denial_amt_max',
     'merchant_denial_mit_ratio', 'merchant_denial_moto_ratio',
+    # graph features (phase2) — static per merchant, no fraud-label leakage
+    'merchant_degree_global', 'merchant_component_size', 'merchant_hits_hub',
 ] if c in df.columns]
 
 static_df = df.groupby('FUC_NORM')[STATIC_COLS].first().reset_index()
@@ -341,7 +343,12 @@ if HAS_LGBM:
     X_sc['DIVISA'] = X_sc['DIVISA'].where(X_sc['DIVISA'].isin(top_divisa), other='DIVISA_other')
 
     cat_te_l  = [c for c in ['SECTOR', 'PAIS_EMISOR', 'LOCALIDAD'] if c in X_sc.columns]
-    cat_ohe_l = [c for c in ['SEGMENTO', 'DIVISA'] if c in X_sc.columns]
+    # Derive OHE columns from the saved encoder — robust to future CAT_ONEHOT changes
+    cat_ohe_l = list(ohe_lgbm.feature_names_in_)
+    # Ensure all expected OHE columns exist in X_sc; fill missing ones with 'UNKNOWN'
+    for col in cat_ohe_l:
+        if col not in X_sc.columns:
+            X_sc[col] = 'UNKNOWN'
     X_sc[cat_te_l] = loo_lgbm.transform(X_sc[cat_te_l]).astype('float32')
 
     ohe_arr = ohe_lgbm.transform(X_sc[cat_ohe_l]).astype('float32')

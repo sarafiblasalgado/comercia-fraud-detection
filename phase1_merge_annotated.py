@@ -4,12 +4,12 @@ PHASE 1 — THE PERFECT MERGE
 Steps A → B → C  |  Feature Engineering  |  Quality Gates
 
 PURPOSE:
-    Take three raw CSV files and combine them into one clean, ready-to-model
-    table of 1.75 million transactions, each enriched with merchant info,
-    denial history, and behavioural features.
+    Take the raw CSV files from data/ and combine them into one clean,
+    ready-to-model table enriched with merchant info, denial history,
+    and behavioural features.
 
 OUTPUT:
-    merged_features_v2.csv  — the final feature table (1,750,432 rows × 51 cols)
+    merged_features_v2.csv  — the final feature table
     merge_audit_log.txt     — a timestamped log of every step and quality check
 
 HOW TO READ THIS FILE:
@@ -86,28 +86,45 @@ log("=" * 68)
 # low_memory=False — prevents pandas from guessing column types mid-file
 # =============================================================================
 log("Loading tables …")
-ops   = pd.read_csv(DATA_DIR / "OPERACIONES__MIT_y_MOTO.csv", sep=SEP, encoding=ENC, low_memory=False)
 
-# Denial table: concatenate the two larger split files if available, otherwise
-# fall back to the original single file.  The splits have extra columns
-# (CODIGO_DENEG, MARCA_TARJETA, etc.) that are simply ignored — only the
-# columns shared with the original schema are used downstream.
+# Load all A.OPERACIONES parts — glob covers both naming conventions:
+#   A.OPERACIONES__MIT_y_MOTO_N.csv  (original numbered files, Mar 2025 - Feb 2026)
+#   OPERACIONES__MIT_y_MOTO_Marzo2026.csv  (new monthly file, Mar 2026, no A. prefix)
+# Enero/Febrero monthly files are skipped — they overlap with the numbered files.
+ops_parts = sorted(
+    list(DATA_DIR.glob("A.OPERACIONES__MIT_y_MOTO_*.csv")) +
+    list(DATA_DIR.glob("OPERACIONES__MIT_y_MOTO_Marzo2026.csv"))
+)
+if not ops_parts:
+    raise FileNotFoundError(f"No A.OPERACIONES files found in {DATA_DIR}")
+ops = pd.concat(
+    [pd.read_csv(p, sep=SEP, encoding=ENC, low_memory=False) for p in ops_parts],
+    ignore_index=True
+)
+ops.drop(columns=["rn"], errors="ignore", inplace=True)
+log(f"Transactions: {len(ops_parts)} file(s) → {len(ops):,} rows")
+
+# Load denied tables — same dual-pattern approach, Marzo2026 only for monthly files
 DENY_COLS = ["OPD_ID", "FUC", "FECHA", "PAIS_EMISOR", "BANCO_EMISOR",
              "IMPORTE_EURO", "PAN", "IND_MIT", "IND_MOTO"]
-deny_parts = [DATA_DIR / "OPERACIONES_DENEGADAS_MIT_y_MOTO_1.csv",
-              DATA_DIR / "OPERACIONES_DENEGADAS_MIT_y_MOTO_2.csv"]
-if all(p.exists() for p in deny_parts):
-    deny = pd.concat([
-        pd.read_csv(p, sep=SEP, encoding=ENC, low_memory=False, usecols=DENY_COLS)
-        for p in deny_parts
-    ], ignore_index=True)
-    log(f"Denial table: loaded and concatenated 2 split files → {len(deny):,} rows")
-else:
-    deny = pd.read_csv(DATA_DIR / "OPERACIONES_DENEGADAS_MIT_y_MOTO.csv",
-                       sep=SEP, encoding=ENC, low_memory=False)
-    log(f"Denial table: loaded single file → {len(deny):,} rows")
+deny_parts = sorted(
+    list(DATA_DIR.glob("B.OPERACIONES_DENEGADAS_MIT_y_MOTO_*.csv")) +
+    list(DATA_DIR.glob("OPERACIONES_DENEGADAS_MIT_y_MOTO_Marzo2026.csv"))
+)
+if not deny_parts:
+    raise FileNotFoundError(f"No B.OPERACIONES_DENEGADAS files found in {DATA_DIR}")
+deny = pd.concat(
+    [pd.read_csv(p, sep=SEP, encoding=ENC, low_memory=False, usecols=DENY_COLS) for p in deny_parts],
+    ignore_index=True
+)
+log(f"Denial table: {len(deny_parts)} file(s) → {len(deny):,} rows")
 
-merch = pd.read_csv(DATA_DIR / "INFORMACION_COMERCIOS.csv", sep=SEP, encoding=ENC, low_memory=False)
+# Use the larger merchant file (C.INFORMACION_COMERCIOS_new.csv has more merchants)
+merch_path = DATA_DIR / "C.INFORMACION_COMERCIOS_new.csv"
+if not merch_path.exists():
+    merch_path = DATA_DIR / "C.INFORMACION_COMERCIOS.csv"
+merch = pd.read_csv(merch_path, sep=SEP, encoding=ENC, low_memory=False)
+log(f"Merchants: {len(merch):,} rows from {merch_path.name}")
 
 # Save the original row count and fraud rate now, before any transformations.
 # We'll use these at the end to confirm the merge didn't accidentally change them.
@@ -446,7 +463,52 @@ df["pan_new_currency"] = (
 
 del cs_pan_amt, cs_pan_sq, n_pan, pan_avg, pan_esq, pan_var
 gc.collect()
+# Card-level drift features done
 log("Card-level drift features complete.")
+
+
+# =============================================================================
+# STEP C-2c — GRAPH-DERIVED FEATURES (LEAKAGE-SAFE)
+#
+# Add simple graph/relational statistics derived from the merchant<->PAN
+# bipartite structure. All features are computed in a leakage-safe way using
+# cumulative-count tricks on merchant/date and pan/date orderings.
+# Columns added:
+#   - merchant_unique_pan_count_hist : number of distinct PANs that transacted
+#       at this merchant prior to the current transaction (merchant degree)
+#   - pan_unique_merchant_count_hist  : number of distinct merchants this PAN
+#       has used prior to the current transaction (card degree)
+#   - merchant_unique_pan_rate_hist   : unique_pan_count_hist / merchant_tx_count_hist
+#
+# These are lightweight graph proxies that often capture network-level risk.
+# =============================================================================
+log(""); log("STEP C-2c — Graph-derived features (merchant<->PAN bipartite)")
+
+# Merchant-side unique PANs historically (leakage-safe): compute on a
+# merchant-ordered view then align back to the main dataframe by index.
+tmp = df.sort_values(["FUC_NORM", "FECHA_DT"]).copy()
+tmp["_pan_first_at_merchant"] = (tmp.groupby(["FUC_NORM", "PAN"]).cumcount() == 0).astype("int8")
+tmp["_merchant_unique_pan_cum_incl"] = tmp.groupby("FUC_NORM")["_pan_first_at_merchant"].cumsum()
+tmp["merchant_unique_pan_count_hist"] = (tmp["_merchant_unique_pan_cum_incl"] - tmp["_pan_first_at_merchant"]).astype("int32")
+df.loc[tmp.index, "merchant_unique_pan_count_hist"] = tmp["merchant_unique_pan_count_hist"].astype("int32")
+
+# PAN-side unique merchants historically (leakage-safe): compute on a
+# PAN-ordered view then align back to the main dataframe by index.
+tmp2 = df.sort_values(["PAN", "FECHA_DT"]).copy()
+tmp2["_merchant_first_for_pan"] = (tmp2.groupby(["PAN", "FUC_NORM"]).cumcount() == 0).astype("int8")
+tmp2["_pan_unique_merchant_cum_incl"] = tmp2.groupby("PAN")["_merchant_first_for_pan"].cumsum()
+tmp2["pan_unique_merchant_count_hist"] = (tmp2["_pan_unique_merchant_cum_incl"] - tmp2["_merchant_first_for_pan"]).astype("int32")
+df.loc[tmp2.index, "pan_unique_merchant_count_hist"] = tmp2["pan_unique_merchant_count_hist"].astype("int32")
+
+# Rate: unique PANs per historical merchant txn (robust division)
+df["merchant_unique_pan_rate_hist"] = (
+    df["merchant_unique_pan_count_hist"] / df["merchant_tx_count_hist"].replace(0, np.nan)
+).fillna(0)
+
+# cleanup
+del tmp, tmp2
+gc.collect()
+log("Graph-derived features complete: added merchant_unique_pan_count_hist, pan_unique_merchant_count_hist, merchant_unique_pan_rate_hist")
 
 
 # =============================================================================
@@ -539,6 +601,18 @@ df["is_non_eea_issuer"] = (~df["PAIS_EMISOR"].isin(EEA)).astype("int8")
 # Non-Euro transactions add FX risk and are more common in cross-border fraud
 df["is_non_euro"] = (df["DIVISA"] != "Euro").astype("int8")
 
+# ── Card type ─────────────────────────────────────────────────────────────────
+# Debit and credit cards have different fraud exposure profiles
+df["is_debit"] = df["IND_DEBITO"].fillna(0).astype("int8")
+
+# Card brand (VISA / MASTERCARD / other) — kept as categorical for OHE downstream
+df["MARCA_TARJETA"] = df["MARCA_TARJETA"].astype(str).str.strip().str.upper().fillna("UNKNOWN")
+
+# ── Amount rounding ───────────────────────────────────────────────────────────
+# Round multiples of €10 are over-represented in card-testing fraud
+# (attackers often use €10, €50, €100, €200 to probe card validity)
+df["is_round_amount"] = (df["IMPORTE_EURO"].abs() % 10 == 0).astype("int8")
+
 log("All features engineered.")
 
 
@@ -595,6 +669,7 @@ FEATURE_COLS = [
     "OPE_ID",       # original transaction ID from source system (NOT unique — see notes)
     "FUC_NORM",     # normalised merchant ID
     "FECHA_DT",     # transaction date
+    "PAN",          # masked card number — audit only, used as join key for graph features
 
     # ── Target label ──────────────────────────────────────────────────────────
     "IND_FRAUDE",   # 0 = legitimate, 1 = confirmed fraud
@@ -604,6 +679,10 @@ FEATURE_COLS = [
     "amount_eur_abs",       # absolute value (handles negative/reversals)
     "is_negative_amount",   # 1 if this is a refund/reversal
     "has_fx_discrepancy",   # 1 if EUR amount differs from original currency amount
+
+    # ── Card type ─────────────────────────────────────────────────────────────
+    "is_debit",        # 1 = debit card, 0 = credit
+    "MARCA_TARJETA",   # VISA / MASTERCARD / other (OHE downstream)
 
     # ── Channel ───────────────────────────────────────────────────────────────
     "is_mit",    # 1 = merchant-initiated (no cardholder present)
@@ -623,7 +702,8 @@ FEATURE_COLS = [
 
     # ── Currency ──────────────────────────────────────────────────────────────
     "DIVISA",      # currency name (raw text)
-    "is_non_euro", # 1 if transaction was not in euros
+    "is_non_euro",    # 1 if transaction was not in euros
+    "is_round_amount",# 1 if amount is a multiple of €10 (card-testing signal)
 
     # ── PAN velocity (leakage-safe: backward-looking time windows) ────────────
     "pan_tx_count_hist",  # all prior transactions on this card
@@ -648,6 +728,8 @@ FEATURE_COLS = [
     "merchant_mit_ratio_hist",   # fraction of prior transactions that were MIT
     "merchant_moto_ratio_hist",  # fraction of prior transactions that were MOTO
     "merchant_amount_cv_hist",   # coefficient of variation of amounts (historical)
+    "merchant_unique_pan_count_hist",  # # distinct PANs seen by this merchant (historical)
+    "merchant_unique_pan_rate_hist",   # unique_pan_count_hist / merchant_tx_count_hist
 
     # ── Amount anomaly (leakage-safe, derived from historical merchant stats) ─
     "amount_zscore",      # how many std deviations this amount is from merchant history
@@ -658,6 +740,7 @@ FEATURE_COLS = [
     "pan_amount_zscore",  # how unusual this amount is for THIS card (card-relative)
     "pan_new_merchant",   # 1 = first time this card transacts at this merchant
     "pan_new_currency",   # 1 = first time this card transacts in this currency
+    "pan_unique_merchant_count_hist",  # # distinct merchants this PAN used historically
 
     # ── Isolation Forest anomaly score (unsupervised, no leakage) ─────────────
     "anomaly_score",   # IF decision_function: more negative = more anomalous

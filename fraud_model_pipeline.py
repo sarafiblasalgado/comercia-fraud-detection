@@ -32,8 +32,8 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize_scalar
 from scipy.special import expit, logit as sp_logit
+from sklearn.isotonic import IsotonicRegression
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -68,23 +68,34 @@ RANDOM_SEED = 42
 TARGET      = 'IND_FRAUDE'
 
 # Columns to DROP from feature matrix (IDs); FECHA_DT is used for sorting then dropped
-DROP_COLS   = ['OPE_ID', 'FUC_NORM']
+DROP_COLS   = ['OPE_ID', 'FUC_NORM', 'PAN']   # audit-only identifiers
 DATE_COL    = 'FECHA_DT'
 
-# Chronological split ratios
+# ── Split strategy ────────────────────────────────────────────────────────────
+# Expanding window CV showed that the spike (Oct-Nov 2025) completely dominates
+# the 70/15/15 training set, causing 2-tree early stopping on post-spike val/test.
+# Optimal for predicting Feb 2026: train on the two post-spike months immediately
+# before test (Dec 2025 + Jan 2026) — same distribution, no spike contamination.
+SLIDING_WINDOW = False  # True = date-based split; False = 70/15/15 row-count split
+TRAIN_START    = pd.Timestamp("2025-03-01")
+VAL_START_DATE = pd.Timestamp("2026-01-01")
+TEST_START_DATE= pd.Timestamp("2026-02-01")
+
+# Only used when SLIDING_WINDOW = False
 TRAIN_SIZE = 0.70
-VAL_SIZE   = 0.15   # of total; test is the remaining 0.15
+VAL_SIZE   = 0.15
 
 # Encoding groups
 CAT_TARGET_ENCODE = ['SECTOR', 'PAIS_EMISOR', 'LOCALIDAD']   # high-cardinality → LOO target encoding
-CAT_ONEHOT        = ['SEGMENTO']                               # low-cardinality → one-hot
+CAT_ONEHOT        = ['SEGMENTO', 'MARCA_TARJETA']              # low-cardinality → one-hot
 TOP_N_DIVISA      = 10                                         # top N currencies + 'other'
 
 # Binary flag columns (already 0/1 – downcast to int8)
 BINARY_COLS = [
     'is_negative_amount','has_fx_discrepancy','is_mit','is_moto',
     'is_weekend','is_night','is_foreign_issuer','is_non_eea_issuer',
-    'is_non_euro','IS_MERCHANT_UNKNOWN','merchant_has_denials'
+    'is_non_euro','IS_MERCHANT_UNKNOWN','merchant_has_denials',
+    'is_debit','is_round_amount'
 ]
 
 # ─────────────────────── HELPERS ──────────────────────────────
@@ -150,20 +161,27 @@ print(f'   Loaded {len(df):,} rows × {df.shape[1]} cols  |  RAM: {df.memory_usa
 # all merchants including test set), causing test Recall to drop from 85.8%→79.7%.
 # The two-tier design (transaction model → merchant model) is the correct approach.
 
-# ─────────────────────── STEP 2: CHRONOLOGICAL SPLIT ─────────
-print('\n[2/9] Chronological split (70 / 15 / 15) by transaction date...')
-
+# ─────────────────────── STEP 2: SPLIT ───────────────────────
 df[DATE_COL] = pd.to_datetime(df[DATE_COL], errors='coerce')
 df.sort_values(DATE_COL, inplace=True)
 df.reset_index(drop=True, inplace=True)
 
-n       = len(df)
-n_train = int(n * TRAIN_SIZE)
-n_val   = int(n * (TRAIN_SIZE + VAL_SIZE))
-
-train_df = df.iloc[:n_train]
-val_df   = df.iloc[n_train:n_val]
-test_df  = df.iloc[n_val:]
+if SLIDING_WINDOW:
+    print(f'\n[2/9] Sliding-window split  '
+          f'(train={TRAIN_START.date()} → {VAL_START_DATE.date()-pd.Timedelta(1,"d")}  '
+          f'val={VAL_START_DATE.date()} → {TEST_START_DATE.date()-pd.Timedelta(1,"d")}  '
+          f'test={TEST_START_DATE.date()}+)')
+    train_df = df[(df[DATE_COL] >= TRAIN_START)    & (df[DATE_COL] <  VAL_START_DATE)]
+    val_df   = df[(df[DATE_COL] >= VAL_START_DATE) & (df[DATE_COL] <  TEST_START_DATE)]
+    test_df  = df[ df[DATE_COL] >= TEST_START_DATE]
+else:
+    print('\n[2/9] Chronological split (70 / 15 / 15) by transaction date...')
+    n       = len(df)
+    n_train = int(n * TRAIN_SIZE)
+    n_val   = int(n * (TRAIN_SIZE + VAL_SIZE))
+    train_df = df.iloc[:n_train]
+    val_df   = df.iloc[n_train:n_val]
+    test_df  = df.iloc[n_val:]
 
 y_train = train_df[TARGET].copy()
 y_val   = val_df[TARGET].copy()
@@ -232,33 +250,38 @@ y_train_sm = y_train.values
 
 # ─────────────────────── STEP 7: TRAIN LIGHTGBM ──────────────
 
-print(f'\n[7/9] Training LightGBM (scale_pos_weight={fraud_ratio:.0f}, early stopping)...')
+spw = fraud_ratio
+
+print(f'\n[7/9] Training LightGBM (scale_pos_weight={spw:.0f}, early stopping)...')
 print(f'   Training on {X_train_sm.shape[0]:,} rows × {X_train_sm.shape[1]} features')
 
 lgb_params = {
     'objective':         'binary',
-    'metric':            'average_precision',
+    'metric':            'auc',              # AUC-ROC: ranking metric, robust to 700:1 imbalance,
+                                             # improves monotonically → prevents the round-2 logloss collapse
     'boosting_type':     'gbdt',
-    'num_leaves':        91,
-    'min_child_samples': 150,
-    'learning_rate':     0.05,
+    'num_leaves':        63,
+    'min_child_samples': 200,
+    'learning_rate':     0.03,
     'feature_fraction':  0.75,
     'bagging_fraction':  0.80,
     'bagging_freq':      5,
     'reg_alpha':         0.10,
     'reg_lambda':        1.0,
-    'scale_pos_weight':  fraud_ratio,
+    'scale_pos_weight':  spw,
     'max_bin':           127,
     'n_jobs':            2,
     'random_state':      RANDOM_SEED,
     'verbose':           -1,
 }
 
-lgb_train = lgb.Dataset(X_train_sm, label=y_train_sm, feature_name=feature_cols, free_raw_data=False)
-lgb_val   = lgb.Dataset(X_val.values,  label=y_val.values,  feature_name=feature_cols, reference=lgb_train, free_raw_data=False)
+lgb_train = lgb.Dataset(X_train_sm, label=y_train_sm,
+                        feature_name=feature_cols, free_raw_data=False)
+lgb_val   = lgb.Dataset(X_val.values, label=y_val.values,
+                        feature_name=feature_cols, reference=lgb_train, free_raw_data=False)
 
 callbacks = [
-    lgb.early_stopping(stopping_rounds=60, verbose=False),
+    lgb.early_stopping(stopping_rounds=200, verbose=False),
     lgb.log_evaluation(period=50),
 ]
 
@@ -273,7 +296,7 @@ lgb_model = lgb.train(
 train_time = time.time() - t1
 print(f'   Training complete: {lgb_model.num_trees()} trees  |  {train_time:.1f}s')
 
-del X_train_sm, y_train_sm, lgb_train  # free SMOTE data and lgb dataset
+del X_train_sm, y_train_sm, lgb_train
 import gc; gc.collect()
 
 # ─────────────────────── STEP 7b: 5-FOLD CROSS-VALIDATION ────
@@ -282,28 +305,38 @@ import gc; gc.collect()
 # no early stopping per fold) so results are directly comparable.
 # Note: LOO target encoding was fit on all of X_train, so there is minor
 # target-encoding leakage across folds — acceptable for a capstone.
-print('\n[7b] 5-fold stratified cross-validation on training set...')
+print('\n[7b] Rolling (walk-forward) cross-validation on training set...')
 
+# Walk-forward CV: split the training period into consecutive time blocks and
+# use an expanding window (all history up to block k) to predict block k+1.
 CV_FOLDS = 5
-skf      = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_SEED)
+n = len(X_train)
+# split into CV_FOLDS + 1 blocks; last block is not used as test in folds
+blocks = np.array_split(np.arange(n), CV_FOLDS + 1)
 n_trees  = lgb_model.num_trees()
-cv_rows  = []
+cv_rows = []
 
-for fold, (tr_idx, va_idx) in enumerate(skf.split(X_train, y_train), 1):
-    X_cv_tr = X_train.values[tr_idx]; y_cv_tr = y_train.values[tr_idx]
-    X_cv_va = X_train.values[va_idx]; y_cv_va = y_train.values[va_idx]
+for fold in range(1, CV_FOLDS + 1):
+    # training blocks = all blocks up to (fold-1), validation block = block at index fold
+    train_idxs = np.concatenate(blocks[:fold]) if fold > 0 else np.array([], dtype=int)
+    val_idxs   = blocks[fold]
+
+    if len(train_idxs) == 0:
+        # skip a fold if there's no history to train on (shouldn't happen with our split)
+        continue
+
+    X_cv_tr = X_train.values[train_idxs]; y_cv_tr = y_train.values[train_idxs]
+    X_cv_va = X_train.values[val_idxs];   y_cv_va = y_train.values[val_idxs]
 
     cv_ratio = (y_cv_tr == 0).sum() / max(y_cv_tr.sum(), 1)
     cv_params = {**lgb_params, 'scale_pos_weight': cv_ratio}
 
     ds_tr = lgb.Dataset(X_cv_tr, label=y_cv_tr, feature_name=feature_cols, free_raw_data=True)
-    ds_va = lgb.Dataset(X_cv_va, label=y_cv_va, feature_name=feature_cols,
-                        reference=ds_tr, free_raw_data=True)
+    ds_va = lgb.Dataset(X_cv_va, label=y_cv_va, feature_name=feature_cols, reference=ds_tr, free_raw_data=True)
 
     cv_model = lgb.train(cv_params, ds_tr, num_boost_round=n_trees,
                          valid_sets=[ds_va],
-                         callbacks=[lgb.early_stopping(60, verbose=False),
-                                    lgb.log_evaluation(-1)])
+                         callbacks=[lgb.early_stopping(60, verbose=False), lgb.log_evaluation(-1)])
 
     cv_probs = cv_model.predict(X_cv_va)
     # threshold sweep on this fold
@@ -332,7 +365,7 @@ for fold, (tr_idx, va_idx) in enumerate(skf.split(X_train, y_train), 1):
 
 cv_df = pd.DataFrame(cv_rows)
 cv_df.to_csv(OUT_RESULTS / 'lgbm_cv_results.csv', index=False)
-print(f'\n   CV summary ({CV_FOLDS} folds):')
+print(f'\n   CV summary ({len(cv_rows)} folds):')
 for col in ['recall', 'precision', 'f1', 'auc_pr', 'auc_roc']:
     print(f'   {col:<12}  {cv_df[col].mean():.4f} ± {cv_df[col].std():.4f}')
 
@@ -377,53 +410,54 @@ def _quick(y_true, y_prob, thr):
     return dict(tp=int(tp), fp=int(fp), fn=int(fn), tn=int(tn),
                 rec=rec, prec=prec, f1=_f1, f2=_f2, nb=nb)
 
+# Option C: maximise net benefit directly  (€180/fraud caught − €15/alert reviewed)
+# Break-even precision = 15/180 = 8.3%. Picks the most profitable operating point.
+nb_arr = np.array([_quick(y_val.values, val_probs, t)['nb'] for t in thresholds])
+idx_c  = int(np.argmax(nb_arr))
+thr_c  = float(thresholds[idx_c])
+
 r_a = _quick(y_val.values, val_probs, thr_a)
 r_b = _quick(y_val.values, val_probs, thr_b)
+r_c = _quick(y_val.values, val_probs, thr_c)
 
-print(f'\n  {"":30}  {"Option A (F1)":>18}  {"Option B (F2+prec≥0.25)":>24}')
-print(f'  {"Threshold":30}  {thr_a:>18.4f}  {thr_b:>24.4f}')
-print(f'  {"Recall":30}  {r_a["rec"]:>18.4f}  {r_b["rec"]:>24.4f}')
-print(f'  {"Precision":30}  {r_a["prec"]:>18.4f}  {r_b["prec"]:>24.4f}')
-print(f'  {"F1":30}  {r_a["f1"]:>18.4f}  {r_b["f1"]:>24.4f}')
-print(f'  {"F2":30}  {r_a["f2"]:>18.4f}  {r_b["f2"]:>24.4f}')
-print(f'  {"FP (false alarms)":30}  {r_a["fp"]:>18,}  {r_b["fp"]:>24,}')
-print(f'  {"TP (fraud caught)":30}  {r_a["tp"]:>18,}  {r_b["tp"]:>24,}')
-print(f'  {"Est. net benefit (val, €)":30}  {r_a["nb"]:>18,.0f}  {r_b["nb"]:>24,.0f}')
+print(f'\n  {"":30}  {"Option A (F1)":>14}  {"Option B (F2)":>14}  {"Option C (Profit)":>18}')
+for lbl, va, vb, vc, fmt in [
+    ("Threshold",          thr_a,      thr_b,      thr_c,      '{:>14.4f}  {:>14.4f}  {:>18.4f}'),
+    ("Recall",             r_a["rec"], r_b["rec"], r_c["rec"], '{:>14.4f}  {:>14.4f}  {:>18.4f}'),
+    ("Precision",          r_a["prec"],r_b["prec"],r_c["prec"],'{:>14.4f}  {:>14.4f}  {:>18.4f}'),
+    ("F2",                 r_a["f2"],  r_b["f2"],  r_c["f2"],  '{:>14.4f}  {:>14.4f}  {:>18.4f}'),
+    ("FP (false alarms)",  r_a["fp"],  r_b["fp"],  r_c["fp"],  '{:>14,}  {:>14,}  {:>18,}'),
+    ("TP (fraud caught)",  r_a["tp"],  r_b["tp"],  r_c["tp"],  '{:>14,}  {:>14,}  {:>18,}'),
+    ("Net benefit (val €)",r_a["nb"],  r_b["nb"],  r_c["nb"],  '{:>14,.0f}  {:>14,.0f}  {:>18,.0f}'),
+]:
+    print(f'  {lbl:30}  ' + fmt.format(va, vb, vc))
 
-if r_a['nb'] >= r_b['nb']:
-    OPTIMAL_THRESHOLD = thr_a
-    chosen_label = 'A — F1 (balanced)'
-    best_idx_global = idx_a
+best_nb = max(r_a['nb'], r_b['nb'], r_c['nb'])
+if r_c['nb'] == best_nb:
+    OPTIMAL_THRESHOLD = thr_c; chosen_label = 'C — Profit maximisation'; best_idx_global = idx_c
+elif r_a['nb'] >= r_b['nb']:
+    OPTIMAL_THRESHOLD = thr_a; chosen_label = 'A — F1 (balanced)';       best_idx_global = idx_a
 else:
-    OPTIMAL_THRESHOLD = thr_b
-    chosen_label = 'B — F2 + precision floor ≥ 0.25'
-    best_idx_global = idx_b
+    OPTIMAL_THRESHOLD = thr_b; chosen_label = 'B — F2 + precision ≥0.25';best_idx_global = idx_b
 
 print(f'\n  ✓ Selected: Option {chosen_label}  (threshold = {OPTIMAL_THRESHOLD:.4f})')
 print(f'   Val F2={f2_scores[best_idx_global]:.4f}  Recall={rec_scores[best_idx_global]:.4f}  Precision={prec_scores[best_idx_global]:.4f}')
 
-# ─────────────────────── STEP 8b: TEMPERATURE CALIBRATION ───────────────────
-# Fit a single temperature parameter T on the validation set logits.
-# T > 1 → model was overconfident (scores spread too wide)
-# T < 1 → model was underconfident (scores too compressed toward 0.5)
-# After calibration, probabilities are better suited to the Top-K ranking.
-print('\n[8b] Temperature scaling calibration on validation set...')
-val_logits = sp_logit(np.clip(val_probs, 1e-7, 1 - 1e-7))
+# ─────────────────────── STEP 8b: ISOTONIC CALIBRATION ──────────────────────
+# Isotonic regression fits a flexible monotone mapping from raw scores to
+# calibrated probabilities on the validation set. Unlike temperature scaling
+# (a single scalar T), it can correct non-uniform miscalibration across the
+# full score range — important when the model is systematically overconfident
+# at some thresholds but not others.
+print('\n[8b] Isotonic regression calibration on validation set...')
+iso_cal = IsotonicRegression(out_of_bounds='clip')
+iso_cal.fit(val_probs, y_val.values)
+val_probs_cal = iso_cal.predict(val_probs)
+joblib.dump(iso_cal, OUT_MODELS / 'lgbm_isotonic.pkl')
 
-def _nll_T(T, logits, y):
-    p = expit(logits / T)
-    return -np.mean(y * np.log(p + 1e-10) + (1 - y) * np.log(1 - p + 1e-10))
-
-T_result = minimize_scalar(_nll_T, bounds=(0.1, 10.0), method='bounded',
-                           args=(val_logits, y_val.values))
-T_lgbm = float(T_result.x)
-print(f'   T = {T_lgbm:.4f}  ({"overconfident → scaling down" if T_lgbm > 1 else "underconfident → scaling up"})')
-
-def _calibrate(probs, T):
-    return expit(sp_logit(np.clip(probs, 1e-7, 1 - 1e-7)) / T)
-
-val_probs_cal  = _calibrate(val_probs,  T_lgbm)
-joblib.dump({'T': T_lgbm}, OUT_MODELS / 'lgbm_temperature.pkl')
+# Quick calibration quality check: compare mean calibrated score to val fraud rate
+print(f'   Val fraud rate:        {y_val.mean()*100:.4f}%')
+print(f'   Mean calibrated score: {val_probs_cal.mean()*100:.4f}%  (should be close)')
 
 # ─────────────────────── STEP 8c: BAYESIAN PRIOR ADJUSTMENT ──
 # The training fraud rate (~0.46%) differs from the deployment rate in the
@@ -466,7 +500,7 @@ OPTIMAL_THRESHOLD = float(thresholds_adj[idx_adj])
 print(f'   Re-tuned threshold (adjusted): {OPTIMAL_THRESHOLD:.4f}  '
       f'Val Recall={rec_adj[idx_adj]:.4f}  Precision={prec_adj[idx_adj]:.4f}')
 
-joblib.dump({'T': T_lgbm, 'log_shift': log_shift}, OUT_MODELS / 'lgbm_temperature.pkl')
+joblib.dump({'iso_cal': iso_cal, 'log_shift': log_shift}, OUT_MODELS / 'lgbm_calibration.pkl')
 
 # Validation metrics (on adjusted probabilities)
 val_results = evaluate_at_threshold(y_val.values, val_probs_adj, OPTIMAL_THRESHOLD, 'VALIDATION SET (calibrated + prior-adjusted)')
@@ -474,7 +508,7 @@ val_results = evaluate_at_threshold(y_val.values, val_probs_adj, OPTIMAL_THRESHO
 # ─────────────────────── STEP 9: TEST EVALUATION ─────────────
 print('\n[9/9] Final evaluation on TEST SET (one-shot)...')
 test_probs_raw = lgb_model.predict(X_test.values)
-test_probs     = _prior_adjust(_calibrate(test_probs_raw, T_lgbm), log_shift)
+test_probs     = _prior_adjust(iso_cal.predict(test_probs_raw), log_shift)
 test_results   = evaluate_at_threshold(y_test.values, test_probs, OPTIMAL_THRESHOLD, 'TEST SET (calibrated + prior-adjusted)')
 
 # ─────────── BASELINE NOTE ────────────────────────────────────
@@ -777,7 +811,7 @@ summary = f"""
 ║  AUC-PR:    {cv_df['auc_pr'].mean():>6.4f} ± {cv_df['auc_pr'].std():>6.4f}                   ║
 ║  AUC-ROC:   {cv_df['auc_roc'].mean():>6.4f} ± {cv_df['auc_roc'].std():>6.4f}                   ║
 ╠══════════════════════════════════════════════════════════════╣
-║  CALIBRATION  T={T_lgbm:.4f}  |  Prior shift={log_shift:.4f}        ║
+║  CALIBRATION  Isotonic  |  Prior shift={log_shift:.4f}              ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
 ║  ─────────────────────────────────────────────────────────  ║
@@ -797,7 +831,7 @@ print(f'\nOutputs saved to outputs/{{models,charts/lgbm,results}}/')
 print('Files created:')
 for fpath in [
     OUT_MODELS  / 'fraud_model_lgbm.pkl', OUT_MODELS  / 'fraud_encoders.pkl',
-    OUT_MODELS  / 'lgbm_temperature.pkl',
+    OUT_MODELS  / 'lgbm_isotonic.pkl',   OUT_MODELS  / 'lgbm_calibration.pkl',
     OUT_RESULTS / 'lgbm_cv_results.csv',
     OUT_RESULTS / 'results_table.csv',    OUT_RESULTS / 'business_impact_summary.txt',
     OUT_CHARTS  / 'confusion_matrix.png', OUT_CHARTS  / 'pr_curve.png',

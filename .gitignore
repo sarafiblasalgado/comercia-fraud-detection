@@ -3,9 +3,11 @@
 
 # Raw data files (too large for git)
 raw/
+data/
 
-# Large generated files
+# Large generated feature matrices (4–5 GB each)
 outputs/features/merged_features_v2.csv
+outputs/features/merged_features_v3.csv
 
 # Python
 __pycache__/

@@ -1,0 +1,27 @@
+[2026-05-29 21:42:15] [INFO]  ====================================================================
+[2026-05-29 21:42:15] [INFO]  PHASE 2 — GRAPH FEATURE ENGINEERING
+[2026-05-29 21:42:15] [INFO]  ====================================================================
+[2026-05-29 21:42:15] [INFO]  Loading merged_features_v2.csv …
+[2026-05-29 21:43:03] [INFO]    9,926,945 rows × 58 cols
+[2026-05-29 21:43:04] [INFO]    Training window: 2025-03-01 → 2026-01-23  (6,948,861 rows)
+[2026-05-29 21:43:05] [INFO]    Graph nodes: 1,212,443 PANs  |  36,163 merchants
+[2026-05-29 21:43:05] [INFO]  Building bipartite adjacency matrix (training data) …
+[2026-05-29 21:43:06] [INFO]    Non-zero edges: 2,329,235
+[2026-05-29 21:43:06] [INFO]  [1/3] Degree centrality …
+[2026-05-29 21:43:06] [INFO]    pan_degree      — median 1  max 252
+[2026-05-29 21:43:06] [INFO]    merchant_degree — median 1  max 193641
+[2026-05-29 21:43:06] [INFO]  [2/3] Connected components …
+[2026-05-29 21:43:06] [INFO]    189,492 components  |  largest: 1,054,279 nodes  |  median: 1
+[2026-05-29 21:43:07] [INFO]  [3/3] HITS authority / hub scores …
+[2026-05-29 21:43:08] [INFO]    HITS converged at step 30
+[2026-05-29 21:43:08] [INFO]    authority max=0.007535  hub max=0.770952
+[2026-05-29 21:43:08] [INFO]  
+[2026-05-29 21:43:08] [INFO]  New features added (6):
+[2026-05-29 21:43:08] [INFO]    pan_degree_global
+[2026-05-29 21:43:08] [INFO]    merchant_degree_global
+[2026-05-29 21:43:08] [INFO]    pan_component_size
+[2026-05-29 21:43:08] [INFO]    merchant_component_size
+[2026-05-29 21:43:08] [INFO]    pan_hits_authority
+[2026-05-29 21:43:08] [INFO]    merchant_hits_hub
+[2026-05-29 21:43:08] [INFO]  Saving merged_features_v3.csv …
+[2026-05-29 21:45:10] [INFO]    Saved: 9,926,945 rows × 64 cols
