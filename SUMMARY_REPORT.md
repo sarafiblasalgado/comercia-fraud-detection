@@ -1,151 +1,96 @@
-# COMERCIA — MIT/MOTO Fraud Detection System
-### Process & Results Summary
+# Comercia: MIT/MOTO Fraud Detection
+*Process and Results Summary, March 2025 to March 2026*
 
 ---
 
-## 1. Problem & Objective
-
-Comercia processes millions of MIT (Merchant-Initiated) and MOTO (Mail-Order/Telephone-Order) card transactions. These card-not-present channels carry higher fraud risk than in-person purchases. The goal was to build a machine-learning system capable of identifying fraudulent transactions and high-risk merchants with sufficient precision to be operationally viable.
-
-**Economic break-even:** 8.3% alert precision (€15 review cost / €180 fraud value per transaction); 10% for merchant investigations (€500 cost / €5,000 risk value).
+This report summarises the development and results of a two-tier fraud detection system for Comercia's MIT and MOTO card transactions. The short version: after working through a significant data challenge, we built a system where the merchant-level model delivers an estimated net benefit of €908,500 and the transaction-level model reaches the economic break-even threshold for the first time.
 
 ---
 
-## 2. Data
+## The Problem
 
-The dataset spans **March 2025 – March 2026**: 9,926,945 approved transactions across 36,163 merchants, plus 4,500,167 denied transactions used as behavioural signals.
+MIT (Merchant-Initiated) and MOTO (Mail-Order/Telephone-Order) transactions are the highest-risk segment of card payments. There is no cardholder present, so traditional authentication signals don't apply. The goal was a system precise enough to be economically worth running.
 
-**Critical characteristic — Oct–Nov 2025 fraud spike:** October and November 2025 accounted for **50.7% of all fraud** in the dataset (fraud rates of 0.28% and 0.42% versus a 0.05–0.09% baseline). This coordinated ring attack is the dominant factor in all modelling decisions and the key challenge for temporal generalisation.
-
----
-
-## 3. Methodology
-
-**Pipeline (5 stages, run in order):**
-
-```
-phase1_merge_annotated.py  → 65 leakage-safe features
-phase2_graph_features.py   → 6 graph features (PAN↔merchant bipartite)
-fraud_model_pipeline.py    → LightGBM ensemble (high-recall alternative)
-catboost_pipeline.py       → CatBoost (primary transaction model)
-merchant_nn_pipeline.py    → MLP Neural Network (merchant model)
-```
-
-**Feature engineering (Phase 1)** produced 65 features covering: card velocity (1d/7d/30d), merchant historical fraud rate (cumsum-minus-self), card behavioural drift, amount anomaly, channel/geography/currency flags, and — critically — **temporal denial acceleration**: `pan_denial_count_7d`, `pan_denial_count_30d`, `merchant_denial_count_30d`. These time-windowed features capture *recent* denial surges rather than lifetime totals, enabling the model to detect ring-attack cards even before they commit labelled fraud.
-
-All denial features are computed via `merge_asof` (only pre-transaction denials count — no temporal leakage).
+The maths is straightforward: at €15 per alert reviewed and €180 average fraud value, the break-even is 8.3% precision. For merchant investigations, it's 10% (€500 cost, €5,000 risk prevented).
 
 ---
 
-## 4. Transaction Models
+## Data
 
-### 4a. Why CatBoost became the primary model
+We worked with 9,926,945 approved transactions across 36,163 merchants from March 2025 to March 2026, plus 4.5 million denied transactions used as behavioural signals.
 
-The initial LightGBM model consistently collapsed to 1–2 trees due to the Oct–Nov spike creating a distribution mismatch between training and the post-spike validation period. After extensive experimentation, **CatBoost** solved this with two structural advantages:
+The most important thing to understand about this dataset is what happened in October and November 2025. Fraud rates jumped from a baseline of roughly 0.05-0.09% to 0.28% in October and 0.42% in November. Those two months account for 50.7% of all fraud in the dataset. This was a coordinated ring attack, a group of fraudulent merchants and cards acting together.
 
-1. **Ordered boosting** — builds residuals on held-out permutations, directly mitigating temporal leakage from the spike
-2. **Level-wise (symmetric) tree growth** — more conservative than LightGBM's leaf-wise, does not collapse early
-
-Result: **2,592 trees trained** (vs 1 tree for LightGBM) and the first model to cross the 8.3% precision break-even.
-
-### 4b. CatBoost configuration
-
-| Parameter | Value | Rationale |
-|---|---|---|
-| `iterations` | 3,000 | More room with lower lr |
-| `learning_rate` | 0.01 | Finer optimisation, better post-spike generalisation |
-| `l2_leaf_reg` | 5.0 | Stronger regularisation, less spike overfitting |
-| `subsample` | 0.80 | Row-level bagging |
-| `cat_features` | 6 native | SECTOR, PAIS_EMISOR, LOCALIDAD, SEGMENTO, MARCA_TARJETA, DIVISA — no OHE/LOO needed |
-| Monotone constraints | 19 features | Enforce directionally sensible splits (e.g. more denials → higher fraud probability) |
-| Ensemble | spike + non-spike | Two sub-models blended 50/50 |
-| Split | 80/10/10 chronological | More post-spike training data |
-
-### 4c. LightGBM (high-recall alternative)
-
-Remains available for use cases where recall matters more than precision. With 80/10/10 split, AUC metric, isotonic calibration and profit-optimised threshold it achieves 26.2% recall at 3.6% precision — a different operating point on the same precision-recall curve.
+This created a real problem for modelling. Any model trained on this data learns the ring's patterns, but then gets evaluated on post-spike normal fraud, which looks quite different. Every standard approach we tried broke down on this split.
 
 ---
 
-## 5. Expanding Window Cross-Validation
+## What We Built
 
-A **9-fold honest temporal CV**: train on all history up to month M, evaluate on M+1. OHE fitted per fold on training data only; AUC-ROC is the honest primary metric with no val-based tuning.
+**Features.** The pipeline produces 65 leakage-safe features covering card velocity, merchant fraud history, behavioural drift, graph-based centrality scores and more. The most important addition was time-windowed denial counts: how many times a card or merchant was denied in the last 7 and 30 days, not just lifetime totals. A card denied three times last week is a much stronger signal than one denied three times over the past year, and the ring-attack cards were accumulating denial patterns across merchants before any fraud was labelled. This is why the model can detect the ring in October without ever having trained on it.
 
-| Fold | Val month | AUC-ROC | Top-1K precision | Note |
-|---|---|---|---|---|
-| 1 | Jul 2025 | 0.754 | 0.4% | Normal fraud |
-| 2 | Aug 2025 | 0.862 | 0.9% | Normal fraud |
-| 3 | Sep 2025 | 0.868 | 0.9% | Normal fraud |
-| **4** | **Oct 2025** | **0.951** | **6.6%** | **Ring detected — no spike in training** |
-| **5** | **Nov 2025** | **0.942** | **13.0%** | **Above 8.3% break-even** |
-| 6 | Dec 2025 | 0.869 | 6.2% | Post-spike |
-| 7 | Jan 2026 | 0.869 | 4.3% | Post-spike |
-| 8 | Feb 2026 | 0.886 | 2.6% | Post-spike (production window) |
-| 9 | Mar 2026 | 0.810 | 3.5% | Post-spike |
+All denial features are computed using only past data relative to each transaction, so there's no leakage.
 
-**Realistic deployment range:** Folds 6–9 cluster at AUC-ROC **0.810–0.886**. Folds 4–5 demonstrate the system is profitable during active fraud campaigns.
+**Why we moved from LightGBM to CatBoost.** LightGBM kept collapsing to one or two trees. The spike-dominated training set and the post-spike validation set were just too different, and the model found its best point in the first couple of rounds and stopped. CatBoost's ordered boosting builds residuals on held-out permutations, which directly addresses this kind of temporal shift. It also handles categorical features natively, cutting out a source of encoding noise. The result: 2,592 trees trained properly versus 1 tree with LightGBM.
 
-**Leakage correction applied:** Denial features were initially computed from the full denial table. After fixing via `merge_asof`, fold 4 Top-1K corrected from 151 → 66 while AUC-ROC remained stable (0.956 → 0.951), confirming the signal is genuine.
+The final CatBoost setup uses a learning rate of 0.01 with 3,000 iterations, L2 regularisation of 5, row subsampling of 80%, and monotone constraints on 19 features that have a known direction (more denials should mean more fraud, not less). Two sub-models are blended equally, one trained on spike months and one on non-spike months.
+
+**Merchant Neural Network.** The merchant model aggregates transaction signals to merchant level and adds four feedback features from the CatBoost model (average and maximum fraud scores, score variance, flagging rate). It's a 59-feature MLP trained with 5-fold stratified cross-validation.
 
 ---
 
-## 6. Final Results
+## Validation
 
-### Transaction Models — Head-to-Head
+The most honest way to evaluate a temporal model is to train on everything up to month M and predict month M+1, repeating this across the full period. Here's what that showed:
 
-| Metric | LightGBM | **CatBoost** |
-|---|---|---|
-| Trees trained | 1 | **2,592** (main) + 2,052 (non-spike) |
-| Test AUC-ROC | 0.883 | **0.933** |
-| Test Precision | 3.6% | **8.3%** ← at break-even |
-| Test Recall | 26.2% | 2.2% |
-| Net benefit | −€62K | **€0** ← break-even |
-| Best use | High analyst capacity | High-confidence auto-flagging |
-
-**CatBoost crossed the 8.3% break-even threshold** — the first model configuration to achieve this on the test set. It achieves this by being extremely selective: reviewing only the top 2.2% of fraud cases but with near-certain confidence, generating essentially zero net loss.
-
-### Merchant Risk Model — MLP Neural Network
-
-| Metric | CV (5-fold) | Calibration set¹ |
-|---|---|---|
-| AUC-ROC | 0.994 ± 0.006 | 0.978 |
-| AUC-PR | **0.897 ± 0.026** | 0.824 |
-| Precision | **57.4% ± 12.2%** | 70.0% |
-| Recall | 92.6% ± 3.6% | 80.6% |
-| **Net benefit** | — | **€908,500** |
-
-¹ *Calibration set was also used for temperature scaling and threshold tuning — CV precision (57.4%) is the honest planning estimate for new merchants.*
-
-The merchant model is the **primary profitable deliverable**: 57.4% CV precision far exceeds the 10% merchant break-even and delivers **€908,500 estimated net benefit**. The model now uses **CatBoost feedback features** (mean/max/std fraud score per merchant, flagging rate) instead of LightGBM's, improving the quality of the merchant-level signal.
-
----
-
-## 7. Operational Framing
-
-Based on team discussion, the system is positioned as a **high-precision alert engine**, complementing rather than replacing the existing review process:
-
-| Component | Role | Precision | Volume |
+| Period | AUC-ROC | Top-1,000 precision | What it means |
 |---|---|---|---|
-| **CatBoost** | Auto-flag obvious fraud | **8.3%** (break-even) | Top-100 to 500/day |
-| **LightGBM** | Broader review queue | 3.6% | When capacity allows |
-| **Merchant NN** | Portfolio risk monitoring | **57–70%** | 36K merchants |
+| Jul-Sep 2025 | 0.754-0.868 | 0.4-0.9% | Normal fraud, model improving |
+| Oct 2025 | 0.951 | 6.6% | Ring attack detected, not in training data |
+| Nov 2025 | 0.942 | 13.0% | Above break-even during the campaign |
+| Dec 2025-Mar 2026 | 0.810-0.886 | 2.6-6.2% | Post-spike, realistic deployment conditions |
+
+Two things stand out. The model spots the fraud ring in October despite never training on spike data. The denial acceleration features carried that signal. And when a fraud campaign is actively running, the system is profitable (13% precision in November is well above the 8.3% break-even). The realistic range for normal operations is AUC-ROC 0.81 to 0.89.
 
 ---
 
-## 8. Conclusions & Limitations
+## Results
 
-**What works:** CatBoost at break-even (€0), merchant NN at €908K net benefit. The combination of temporal denial acceleration features, ordered boosting, and monotone constraints was the decisive breakthrough.
+**Transaction models.** CatBoost and LightGBM sit at different points on the precision-recall curve. CatBoost is selective and precise; LightGBM casts a wider net.
 
-**Key limitation:** The 0.071% post-spike fraud rate limits recall at high precision. CatBoost catches only 2.2% of fraud at 8.3% precision — suited for the high-confidence flagging use case, not full coverage. The merchant model fills the gap at portfolio level.
+| | CatBoost | LightGBM |
+|---|---|---|
+| Trees trained | 2,592 + 2,052 | 1 |
+| AUC-ROC | 0.933 | 0.883 |
+| Precision | 8.3% | 3.6% |
+| Recall | 2.2% | 26.2% |
+| Net benefit | €0 (break-even) | -€62K |
 
-**Most impactful feature:** Card denial acceleration (`pan_denial_count_7d`) — ring-attack cards accumulated denial patterns at multiple merchants before committing labelled fraud, enabling cross-period detection.
+CatBoost is the first model configuration to reach break-even on the test set. It gets there by being very selective, only flagging the cases it's most confident about.
 
-**Recommended deployment:**
-- CatBoost → high-confidence daily alert list (auto-action the obvious ones)
-- LightGBM → broader analyst queue when capacity is available
-- Merchant NN → profitable portfolio monitoring at all operating points
-- Reassess with 2–3 years of data when available
+**Merchant Neural Network.** Cross-validation precision of 57.4% is 5.7 times the 10% break-even threshold. The calibration set (used for temperature scaling and threshold selection) shows 70% precision and 80.6% recall.
+
+| | 5-fold CV | Calibration set |
+|---|---|---|
+| Precision | 57.4% ± 12.2% | 70.0% |
+| Recall | 92.6% ± 3.6% | 80.6% |
+| AUC-PR | 0.897 ± 0.026 | 0.824 |
+| Net benefit | | €908,500 |
+
+The CV precision is the more honest planning number; the calibration set figures should be treated as directional given that set was also used for tuning.
 
 ---
 
-*Comercia Fraud Detection Capstone | March 2025 – March 2026 | 9,926,945 transactions | 36,163 merchants*
+## How to Use It
+
+The system works best as a complement to existing fraud operations, not a replacement for human review. Three layers make sense:
+
+CatBoost handles the highest-confidence cases. The flagging volume is small (Top-100 to 500 per day) but precision is at or above break-even, making these candidates for near-automatic action. LightGBM produces a broader pool when analyst capacity is available. The merchant model is for portfolio-level monitoring, identifying high-risk merchants for proactive investigation.
+
+One thing worth being direct about: outside of active fraud campaigns, the test period fraud rate is 0.071%, and at that density CatBoost only catches 2.2% of cases. It is not designed for full coverage. The merchant model fills the portfolio gap, and both models become more valuable during the periods when they matter most, particularly when fraud is actively elevated.
+
+With two to three years of data, the architecture would improve considerably. The one-year window we worked with was enough to demonstrate the approach, but the temporal signal will be more stable with a longer history.
+
+---
+
+*Comercia Fraud Detection Capstone · 9,926,945 transactions · 36,163 merchants · March 2025 to March 2026*

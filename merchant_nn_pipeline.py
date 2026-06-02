@@ -364,13 +364,13 @@ if HAS_CATBOOST:
         pd.DataFrame({'FUC_NORM': df['FUC_NORM'].values, 'prob': probs,
                       'above_thr': (probs >= cb_thr).astype(int)})
         .groupby('FUC_NORM')
-        .agg(lgbm_prob_mean=('prob', 'mean'), lgbm_prob_max=('prob', 'max'),
-             lgbm_prob_std=('prob', 'std'),   lgbm_pct_flagged=('above_thr', 'mean'))
+        .agg(catboost_prob_mean=('prob', 'mean'), catboost_prob_max=('prob', 'max'),
+             catboost_prob_std=('prob', 'std'),   catboost_pct_flagged=('above_thr', 'mean'))
         .reset_index()
     )
-    tx_agg['lgbm_prob_std'] = tx_agg['lgbm_prob_std'].fillna(0)
+    tx_agg['catboost_prob_std'] = tx_agg['catboost_prob_std'].fillna(0)
     merch_df = merch_df.merge(tx_agg, on='FUC_NORM', how='left')
-    LGBM_FEATS = ['lgbm_prob_mean', 'lgbm_prob_max', 'lgbm_prob_std', 'lgbm_pct_flagged']
+    TX_FEATS = ['catboost_prob_mean', 'catboost_prob_max', 'catboost_prob_std', 'catboost_pct_flagged']
     print(f'   Added 4 CatBoost feedback features (native categoricals, no OHE/LOO)')
     del X_cb, cb_pool, tx_agg, probs; gc.collect()
 
@@ -404,21 +404,21 @@ elif HAS_LGBM:
         pd.DataFrame({'FUC_NORM': df['FUC_NORM'].values, 'prob': lgbm_probs,
                       'above_thr': (lgbm_probs >= lgbm_thr).astype(int)})
         .groupby('FUC_NORM')
-        .agg(lgbm_prob_mean=('prob', 'mean'), lgbm_prob_max=('prob', 'max'),
-             lgbm_prob_std=('prob', 'std'),   lgbm_pct_flagged=('above_thr', 'mean'))
+        .agg(catboost_prob_mean=('prob', 'mean'), catboost_prob_max=('prob', 'max'),
+             catboost_prob_std=('prob', 'std'),   catboost_pct_flagged=('above_thr', 'mean'))
         .reset_index()
     )
-    lgbm_agg['lgbm_prob_std'] = lgbm_agg['lgbm_prob_std'].fillna(0)
+    lgbm_agg['catboost_prob_std'] = lgbm_agg['catboost_prob_std'].fillna(0)
     merch_df = merch_df.merge(lgbm_agg, on='FUC_NORM', how='left')
-    LGBM_FEATS = ['lgbm_prob_mean', 'lgbm_prob_max', 'lgbm_prob_std', 'lgbm_pct_flagged']
+    TX_FEATS = ['catboost_prob_mean', 'catboost_prob_max', 'catboost_prob_std', 'catboost_pct_flagged']
     print(f'   Added 4 LightGBM feedback features (fallback — CatBoost not found)')
     del X_sc, lgbm_agg, lgbm_probs, ohe_tmp; gc.collect()
 
 else:
-    LGBM_FEATS = []
+    TX_FEATS = []
     print('   [SKIP] No transaction model found — run catboost_pipeline.py or fraud_model_pipeline.py')
 
-for c in LGBM_FEATS:
+for c in TX_FEATS:
     if c in merch_df.columns:
         merch_df[c] = merch_df[c].fillna(0)
 
@@ -437,13 +437,13 @@ CAT_ONEHOT        = [c for c in ['SEGMENTO']            if c in merch_df.columns
 EXCLUDE = {
     'FUC_NORM', 'label', 'merchant_fraud_rate', 'fraud_count',
     'tx_count', 'merchant_denial_count', 'last_tx_date',
-} | set(CAT_TARGET_ENCODE) | set(CAT_ONEHOT) | set(LGBM_FEATS)
+} | set(CAT_TARGET_ENCODE) | set(CAT_ONEHOT) | set(TX_FEATS)
 
 NUM_COLS = (
     [c for c in merch_df.columns if c not in EXCLUDE and merch_df[c].dtype.kind in ('f', 'i', 'u')]
-    + LGBM_FEATS
+    + TX_FEATS
 )
-print(f'   Numeric:        {len(NUM_COLS)}  (incl. {len(LGBM_FEATS)} LightGBM features)')
+print(f'   Numeric:        {len(NUM_COLS)}  (incl. {len(TX_FEATS)} CatBoost features)')
 print(f'   Target-encoded: {CAT_TARGET_ENCODE}')
 print(f'   One-hot:        {CAT_ONEHOT}')
 
@@ -570,7 +570,7 @@ joblib.dump({
 
 results_df = pd.DataFrame([{
     'Model': 'MLP v2 (calibrated)', 'Temperature': round(T, 4), 'Threshold': round(OPTIMAL_THRESHOLD, 4),
-    'LightGBM_features': HAS_LGBM,
+    'CatBoost_feedback': HAS_CATBOOST,
     **{f'Cal_{k}': round(v, 4) for k, v in {
         'Recall': cal_results['recall'], 'Precision': cal_results['precision'],
         'F1': cal_results['f2'], 'AUC_PR': cal_results['auc_pr'],
@@ -839,7 +839,7 @@ summary = f"""
 ╠══════════════════════════════════════════════════════════════╣
 ║  Model:          Merchant-Level Neural Network v2 (PyTorch) ║
 ║  Architecture:   MLP  {input_dim} → 128 → 64 → 32 → 1             ║
-║  LightGBM feats: {'YES — 4 features added' if HAS_LGBM else 'NO  (run fraud_model_pipeline.py)'}{'':>20}║
+║  CatBoost feats: {'YES — 4 features added' if HAS_CATBOOST else 'NO  (run catboost_pipeline.py)'}{'':>20}║
 ║  Calibration:    Temperature scaling  T = {T:.4f}           ║
 ║  CV folds:       {N_FOLDS}                                          ║
 ╠══════════════════════════════════════════════════════════════╣

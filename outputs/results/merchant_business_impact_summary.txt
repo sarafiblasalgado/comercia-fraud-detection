@@ -4,7 +4,7 @@
 ╠══════════════════════════════════════════════════════════════╣
 ║  Model:          Merchant-Level Neural Network v2 (PyTorch) ║
 ║  Architecture:   MLP  59 → 128 → 64 → 32 → 1             ║
-║  LightGBM feats: YES — 4 features added                    ║
+║  CatBoost feats: YES — 4 features added                    ║
 ║  Calibration:    Temperature scaling  T = 4.5990           ║
 ║  CV folds:       5                                          ║
 ╠══════════════════════════════════════════════════════════════╣
