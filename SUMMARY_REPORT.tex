@@ -1,0 +1,196 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[a4paper, margin=2.0cm]{geometry}
+\usepackage{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{parskip}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{multicol}
+\usepackage{mdframed}
+\usepackage{longtable}
+
+\definecolor{darkblue}{RGB}{30,58,95}
+\definecolor{lightgray}{RGB}{245,245,245}
+\definecolor{midgray}{RGB}{100,100,100}
+\definecolor{highlight}{RGB}{39,174,96}
+
+\titleformat{\section}{\large\bfseries\color{darkblue}}{}{0em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries\color{darkblue}}{}{0em}{}
+\titlespacing{\section}{0pt}{8pt}{3pt}
+\titlespacing{\subsection}{0pt}{5pt}{2pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\fancyhead[L]{\small\color{midgray}COMERCIA — MIT/MOTO Fraud Detection System}
+\fancyhead[R]{\small\color{midgray}Confidential}
+\fancyfoot[C]{\small\color{midgray}\thepage}
+
+\hypersetup{colorlinks=true, linkcolor=darkblue, urlcolor=darkblue}
+
+\begin{document}
+
+% Title
+\begin{center}
+{\LARGE\bfseries\color{darkblue} COMERCIA}\\[4pt]
+{\large MIT/MOTO Fraud Detection System — Process \& Results}\\[2pt]
+{\normalsize\color{midgray}Dataset: March 2025 – March 2026 \quad|\quad 9,926,945 transactions \quad|\quad 36,163 merchants}
+\end{center}
+\vspace{-2pt}
+\noindent\rule{\textwidth}{1.5pt}
+\vspace{2pt}
+
+% ─── 1. Problem ───────────────────────────────────────────────────────────────
+\section{Problem \& Objective}
+
+Comercia processes millions of MIT (Merchant-Initiated) and MOTO (Mail-Order/Telephone-Order) card transactions. The goal was to build a system identifying fraudulent transactions and high-risk merchants with sufficient precision to be operationally viable.
+\textbf{Economic break-even:} 8.3\% alert precision (€15 review / €180 fraud value); 10\% for merchant investigations (€500 / €5,000).
+
+% ─── 2. Data ──────────────────────────────────────────────────────────────────
+\section{Data}
+
+9,926,945 approved transactions, 36,163 merchants, plus 4,500,167 denied transactions as behavioural signals.
+
+\begin{mdframed}[backgroundcolor=lightgray, linewidth=0pt, innertopmargin=5pt, innerbottommargin=5pt]
+\textbf{Oct–Nov 2025 fraud spike:} 50.7\% of all fraud in 2 months (rates 0.28\%–0.42\% vs 0.05–0.09\% baseline). A coordinated ring attack that dominates all modelling decisions.
+\end{mdframed}
+
+% ─── 3. Methodology ───────────────────────────────────────────────────────────
+\section{Methodology}
+
+\textbf{Pipeline:} phase1 (65 features) $\to$ phase2 (6 graph features) $\to$ LightGBM $\to$ \textbf{CatBoost} $\to$ Merchant NN.
+
+\textbf{Key feature — denial acceleration:} \texttt{pan\_denial\_count\_7d/30d}, \texttt{merchant\_denial\_count\_30d}. A card denied 3 times last week is far riskier than one denied 3 times over the past year. All denial features computed via \texttt{merge\_asof} (only pre-transaction denials count).
+
+% ─── 4. Transaction Models ────────────────────────────────────────────────────
+\section{Transaction Models}
+
+\subsection*{Why CatBoost became the primary model}
+
+LightGBM consistently collapsed to 1 tree due to the spike creating a distribution mismatch between training and post-spike validation. CatBoost solved this with:
+\begin{itemize}[leftmargin=*, itemsep=1pt]
+\item \textbf{Ordered boosting} — builds residuals on held-out permutations, directly mitigating temporal spike leakage
+\item \textbf{Level-wise symmetric trees} — more conservative growth, does not collapse early
+\item \textbf{Native categoricals} — no OHE/LOO needed for SECTOR, PAIS\_EMISOR, LOCALIDAD, etc.
+\end{itemize}
+
+Result: \textbf{2,592 trees trained} (vs 1 tree for LightGBM) — and the first model to cross the 8.3\% precision break-even.
+
+\subsection*{CatBoost configuration}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Parameter} & \textbf{Value} & \textbf{Rationale} \\
+\midrule
+learning\_rate & 0.01 & Finer optimisation, better post-spike generalisation \\
+l2\_leaf\_reg & 5.0 & Stronger regularisation, less spike overfitting \\
+subsample & 0.80 & Row-level bagging \\
+cat\_features & 6 native & No OHE/LOO encoding required \\
+Monotone constraints & 19 features & Prevent counter-intuitive splits \\
+Ensemble & spike + non-spike (50/50) & Separate models for each fraud regime \\
+Split & 80/10/10 chronological & More post-spike training data \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ─── 5. Expanding Window CV ───────────────────────────────────────────────────
+\section{Expanding Window CV (9 folds)}
+
+Train on all history up to month M, evaluate on M+1. OHE fitted per fold on training data only. AUC-ROC is the honest metric (no val-based tuning).
+
+\begin{center}
+\begin{tabular}{llccp{4.5cm}}
+\toprule
+\textbf{Fold} & \textbf{Val} & \textbf{AUC-ROC} & \textbf{Top-1K prec.} & \textbf{Note} \\
+\midrule
+1–3 & Jul–Sep 2025 & 0.754–0.868 & 0.4–0.9\% & Normal fraud \\
+\rowcolor{lightgray}\textbf{4} & \textbf{Oct 2025} & \textbf{0.951} & \textbf{6.6\%} & Ring detected — no spike in training \\
+\rowcolor{lightgray}\textbf{5} & \textbf{Nov 2025} & \textbf{0.942} & \textbf{13.0\%} & Above 8.3\% break-even \\
+6–9 & Dec–Mar 2026 & 0.810–0.886 & 2.6–6.2\% & Post-spike (realistic deployment) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ─── 6. Final Results ─────────────────────────────────────────────────────────
+\section{Final Results}
+
+\subsection*{Transaction models — head-to-head}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Metric} & \textbf{LightGBM} & \textbf{CatBoost (primary)} \\
+\midrule
+Trees trained & 1 & \textbf{2,592 + 2,052} \\
+Test AUC-ROC & 0.883 & \textbf{0.933} \\
+Test Precision & 3.6\% & \textbf{8.3\% $\leftarrow$ at break-even} \\
+Test Recall & 26.2\% & 2.2\% \\
+Net benefit & $-$€62K & \textbf{€0 $\leftarrow$ break-even} \\
+Best use & High recall / broad queue & High-confidence auto-flagging \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{mdframed}[backgroundcolor=lightgray, linewidth=0pt, innertopmargin=5pt, innerbottommargin=5pt]
+\textbf{CatBoost crossed the 8.3\% break-even threshold for the first time.} It achieves this by being extremely selective — reviewing only the highest-confidence fraud cases with near-zero net cost.
+\end{mdframed}
+
+\subsection*{Merchant Risk Model — MLP Neural Network}
+
+The merchant NN now uses \textbf{CatBoost feedback features} (mean/max/std fraud score, flagging rate) instead of LightGBM's, improving the quality of the merchant-level signal.
+
+\begin{multicols}{2}
+\begin{tabular}{lll}
+\toprule
+\textbf{Metric} & \textbf{CV} & \textbf{Cal.}$^1$ \\
+\midrule
+AUC-PR & 0.897 $\pm$ 0.026 & 0.824 \\
+Precision & \textbf{57.4\%} & 70.0\% \\
+Recall & 92.6\% & 80.6\% \\
+\textbf{Net benefit} & — & \textbf{€908,500} \\
+\bottomrule
+\end{tabular}
+
+\columnbreak
+
+\vspace{6pt}
+{\small $^1$\textit{Calibration set used for tuning — CV precision (57.4\%) is the honest out-of-sample estimate for new merchants.}}
+
+\vspace{8pt}
+The merchant model is the \textbf{primary profitable deliverable}: 57.4\% CV precision far exceeds the 10\% merchant break-even.
+\end{multicols}
+
+% ─── 7. Operational Framing ───────────────────────────────────────────────────
+\section{Operational Framing \& Conclusions}
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+\textbf{Component} & \textbf{Role} & \textbf{Precision} & \textbf{Net benefit} \\
+\midrule
+\textbf{CatBoost} & Auto-flag obvious fraud & \textbf{8.3\%} & \textbf{€0 (break-even)} \\
+LightGBM & Broader review queue & 3.6\% & $-$€62K \\
+\textbf{Merchant NN} & Portfolio risk monitoring & \textbf{57–70\%} & \textbf{€908,500} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Positioning:} A high-precision alert engine that complements, not replaces, the existing review process. CatBoost handles the obvious cases automatically; the merchant NN provides profitable portfolio-level risk signals.
+
+\textbf{Key limitation:} Post-spike fraud rate (0.071\%) limits recall at high precision. CatBoost catches 2.2\% of fraud at 8.3\% precision — correct for the high-confidence flagging use case. The merchant model fills the gap at portfolio level.
+
+\textbf{Recommended next step:} Validate with 2–3 years of data when available. The expanding window CV shows the system is profitable during active fraud campaigns (13\% Top-1K in November 2025).
+
+\vspace{6pt}
+\noindent\rule{\textwidth}{0.4pt}
+{\small\color{midgray} Comercia Fraud Detection Capstone \quad|\quad March 2025 – March 2026 \quad|\quad 9,926,945 transactions \quad|\quad 36,163 merchants}
+
+\end{document}

@@ -5,51 +5,51 @@
 ║  Model:          LightGBM (primary candidate)               ║
 ║  Dataset:        merged_features_v2.csv                     ║
 ║  Split:          Chronological 70 / 15 / 15 %              ║
-║  Test set size:   1,489,042 transactions                   ║
+║  Test set size:     992,695 transactions                   ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  DETECTION PERFORMANCE                                       ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Recall (fraud cases caught):   18.2%                  ║
-║  Precision (alert accuracy):     2.7%                  ║
-║  F2 Score:                     0.0843                 ║
-║  AUC-PR:                       0.0088                 ║
-║  Fraud cases caught (TP):           191                      ║
-║  Fraud cases missed (FN):           859                      ║
-║  False alarms raised (FP):        6,934                      ║
-║  False alarms / 1,000 txns:        4.66                      ║
+║  Recall (fraud cases caught):   26.2%                  ║
+║  Precision (alert accuracy):     3.6%                  ║
+║  F2 Score:                     0.1160                 ║
+║  AUC-PR:                       0.0135                 ║
+║  Fraud cases caught (TP):           133                      ║
+║  Fraud cases missed (FN):           374                      ║
+║  False alarms raised (FP):        3,572                      ║
+║  False alarms / 1,000 txns:        3.60                      ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  FINANCIAL IMPACT ESTIMATE (avg fraud txn ≈ €180)         ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Estimated fraud value caught:  €    34,380            ║
-║  Estimated missed fraud cost:   €   154,620            ║
-║  Alert investigation cost:      €   106,875            ║
-║  Estimated net benefit:         €   -72,495            ║
+║  Estimated fraud value caught:  €    23,940            ║
+║  Estimated missed fraud cost:   €    67,320            ║
+║  Alert investigation cost:      €    55,575            ║
+║  Estimated net benefit:         €   -31,635            ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  TOP-K ALERT RANKING — FINANCIAL IMPACT PER OPERATING POINT ║
 ║  (avg fraud €180  |  €15 per alert reviewed)                   ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║   K    Prec   Rec  Fraud  Val caught  Review cost  Net €   ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  100      2%    0%      2  €      360   €   1,500  € -1,140  ║
-║  250      2%    0%      4  €      720   €   3,750  € -3,030  ║
-║  500      2%    1%      8  €    1,440   €   7,500  € -6,060  ║
-║  1,000    3%    3%     28  €    5,040   €  15,000  € -9,960  ║
-║  2,000    3%    5%     51  €    9,180   €  30,000  €-20,820  ║
+║  100      7%    1%      7  €    1,260   €   1,500  €   -240  ║
+║  250      5%    3%     13  €    2,340   €   3,750  € -1,410  ║
+║  500      4%    4%     21  €    3,780   €   7,500  € -3,720  ║
+║  1,000    4%    8%     43  €    7,740   €  15,000  € -7,260  ║
+║  2,000    4%   15%     76  €   13,680   €  30,000  €-16,320  ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  CROSS-VALIDATION (5 folds on training set)                  ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Recall:      81.8% ± 10.0%                        ║
+║  Recall:      84.1% ± 10.7%                        ║
 ║  Precision:    0.5% ±  0.3%                        ║
-║  F1 Score:  0.0101 ± 0.0068                   ║
-║  AUC-PR:    0.0250 ± 0.0211                   ║
-║  AUC-ROC:   0.8813 ± 0.0329                   ║
+║  F1 Score:  0.0098 ± 0.0058                   ║
+║  AUC-PR:    0.0328 ± 0.0399                   ║
+║  AUC-ROC:   0.8802 ± 0.0526                   ║
 ╠══════════════════════════════════════════════════════════════╣
-║  CALIBRATION  Isotonic  |  Prior shift=-0.5990              ║
+║  CALIBRATION  Isotonic  |  Prior shift=-0.5292              ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  VALIDATION vs TEST CONSISTENCY CHECK                       ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Val  Recall:    34.3%   |   Test Recall:     18.2%   ║
-║  Val  Precision:  3.8%   |   Test Precision:   2.7%   ║
-║  Val  F2:       0.1325   |   Test F2:        0.0843   ║
-║  Val  AUC-PR:   0.0174   |   Test AUC-PR:    0.0088   ║
+║  Val  Recall:    21.7%   |   Test Recall:     26.2%   ║
+║  Val  Precision:  5.0%   |   Test Precision:   3.6%   ║
+║  Val  F2:       0.1305   |   Test F2:        0.1160   ║
+║  Val  AUC-PR:   0.0146   |   Test AUC-PR:    0.0135   ║
 ╚══════════════════════════════════════════════════════════════╝

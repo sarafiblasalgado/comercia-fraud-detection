@@ -71,19 +71,9 @@ TARGET      = 'IND_FRAUDE'
 DROP_COLS   = ['OPE_ID', 'FUC_NORM', 'PAN']   # audit-only identifiers
 DATE_COL    = 'FECHA_DT'
 
-# ── Split strategy ────────────────────────────────────────────────────────────
-# Expanding window CV showed that the spike (Oct-Nov 2025) completely dominates
-# the 70/15/15 training set, causing 2-tree early stopping on post-spike val/test.
-# Optimal for predicting Feb 2026: train on the two post-spike months immediately
-# before test (Dec 2025 + Jan 2026) — same distribution, no spike contamination.
-SLIDING_WINDOW = False  # True = date-based split; False = 70/15/15 row-count split
-TRAIN_START    = pd.Timestamp("2025-03-01")
-VAL_START_DATE = pd.Timestamp("2026-01-01")
-TEST_START_DATE= pd.Timestamp("2026-02-01")
-
-# Only used when SLIDING_WINDOW = False
-TRAIN_SIZE = 0.70
-VAL_SIZE   = 0.15
+# Chronological split ratios (80 / 10 / 10 by row count)
+TRAIN_SIZE = 0.80
+VAL_SIZE   = 0.10
 
 # Encoding groups
 CAT_TARGET_ENCODE = ['SECTOR', 'PAIS_EMISOR', 'LOCALIDAD']   # high-cardinality → LOO target encoding
@@ -95,7 +85,7 @@ BINARY_COLS = [
     'is_negative_amount','has_fx_discrepancy','is_mit','is_moto',
     'is_weekend','is_night','is_foreign_issuer','is_non_eea_issuer',
     'is_non_euro','IS_MERCHANT_UNKNOWN','merchant_has_denials',
-    'is_debit','is_round_amount'
+    'is_debit','is_round_amount','pan_has_denial'
 ]
 
 # ─────────────────────── HELPERS ──────────────────────────────
@@ -161,27 +151,18 @@ print(f'   Loaded {len(df):,} rows × {df.shape[1]} cols  |  RAM: {df.memory_usa
 # all merchants including test set), causing test Recall to drop from 85.8%→79.7%.
 # The two-tier design (transaction model → merchant model) is the correct approach.
 
-# ─────────────────────── STEP 2: SPLIT ───────────────────────
+# ─────────────────────── STEP 2: CHRONOLOGICAL SPLIT (70 / 15 / 15) ──────────
+print('\n[2/9] Chronological split (70 / 15 / 15) by transaction date...')
 df[DATE_COL] = pd.to_datetime(df[DATE_COL], errors='coerce')
 df.sort_values(DATE_COL, inplace=True)
 df.reset_index(drop=True, inplace=True)
 
-if SLIDING_WINDOW:
-    print(f'\n[2/9] Sliding-window split  '
-          f'(train={TRAIN_START.date()} → {VAL_START_DATE.date()-pd.Timedelta(1,"d")}  '
-          f'val={VAL_START_DATE.date()} → {TEST_START_DATE.date()-pd.Timedelta(1,"d")}  '
-          f'test={TEST_START_DATE.date()}+)')
-    train_df = df[(df[DATE_COL] >= TRAIN_START)    & (df[DATE_COL] <  VAL_START_DATE)]
-    val_df   = df[(df[DATE_COL] >= VAL_START_DATE) & (df[DATE_COL] <  TEST_START_DATE)]
-    test_df  = df[ df[DATE_COL] >= TEST_START_DATE]
-else:
-    print('\n[2/9] Chronological split (70 / 15 / 15) by transaction date...')
-    n       = len(df)
-    n_train = int(n * TRAIN_SIZE)
-    n_val   = int(n * (TRAIN_SIZE + VAL_SIZE))
-    train_df = df.iloc[:n_train]
-    val_df   = df.iloc[n_train:n_val]
-    test_df  = df.iloc[n_val:]
+n       = len(df)
+n_train = int(n * TRAIN_SIZE)
+n_val   = int(n * (TRAIN_SIZE + VAL_SIZE))
+train_df = df.iloc[:n_train]
+val_df   = df.iloc[n_train:n_val]
+test_df  = df.iloc[n_val:]
 
 y_train = train_df[TARGET].copy()
 y_val   = val_df[TARGET].copy()
@@ -194,6 +175,31 @@ X_test  = test_df.drop(columns=[TARGET, DATE_COL] + DROP_COLS)
 for split, y, sdf in [('Train', y_train, train_df), ('Val', y_val, val_df), ('Test', y_test, test_df)]:
     print(f'   {split}: {len(y):>8,} rows  |  fraud: {y.sum():,}  ({y.mean()*100:.3f}%)'
           f'  |  {sdf[DATE_COL].min().date()} → {sdf[DATE_COL].max().date()}')
+
+# ── Save spike mask for ensemble (before train_df is deleted) ─────────────────
+SPIKE_MONTHS      = {'2025-10', '2025-11'}
+train_months_str  = train_df[DATE_COL].dt.to_period('M').astype(str)
+train_spike_mask  = train_months_str.isin(SPIKE_MONTHS).values   # bool [n_train]
+n_spike_fraud     = int(y_train[train_spike_mask].sum())
+n_nonspike_fraud  = int(y_train[~train_spike_mask].sum())
+print(f'\n   Ensemble split — spike months {sorted(SPIKE_MONTHS)}: '
+      f'{train_spike_mask.sum():,} rows ({n_spike_fraud} fraud) | '
+      f'non-spike: {(~train_spike_mask).sum():,} rows ({n_nonspike_fraud} fraud)')
+
+# ── Merchant stacking: add NN risk score before FUC_NORM is dropped ───────────
+# Merchant NN was trained on training data → using its scores on train rows has
+# mild self-inclusion, but val/test are leakage-free (different time periods).
+if MERCHANT_SCORES.exists():
+    _ms     = pd.read_csv(MERCHANT_SCORES)
+    _ms_map = _ms.set_index('FUC_NORM')['merchant_nn_score'].to_dict()
+    for _sdf in [train_df, val_df, test_df]:
+        _sdf['merchant_nn_score'] = (
+            _sdf['FUC_NORM'].map(_ms_map).fillna(0.0).astype('float32'))
+    n_covered = (train_df['merchant_nn_score'] > 0).sum()
+    print(f'   Merchant stacking: scores joined ({n_covered/len(train_df)*100:.1f}% train rows covered)')
+    del _ms, _ms_map
+else:
+    print('   Merchant stacking: merchant_nn_scores.csv not found — skipping')
 
 del train_df, val_df, test_df, df
 
@@ -241,6 +247,38 @@ X_test.columns  = [sanitize_col(c) for c in X_test.columns]
 feature_cols = X_train.columns.tolist()
 print(f'   Total features after encoding: {len(feature_cols)}')
 
+# ── Monotone constraints ───────────────────────────────────────────────────────
+# For features with a clear directional relationship to fraud probability:
+#   +1 = increasing feature value must increase predicted fraud probability
+#   -1 = increasing feature value must decrease predicted fraud probability
+#    0 = no constraint
+# Prevents counter-intuitive splits (e.g. "high denial count → low fraud")
+# that can hurt precision by adding noise at the operating threshold.
+_MONO = {
+    'pan_denial_count':         1,   # more card denials → riskier
+    'pan_has_denial':           1,
+    'pan_denial_unique_merch':  1,   # denied at more distinct merchants → riskier
+    'pan_denial_amt_mean':      1,
+    'merchant_denial_count':    1,   # more merchant denials → riskier
+    'merchant_has_denials':     1,
+    'merchant_fraud_rate_hist': 1,   # higher historical fraud rate → riskier
+    'pan_tx_count_1d':          1,   # high velocity → card-testing signal
+    'pan_tx_count_7d':          1,
+    'pan_tx_count_30d':         1,
+    'pan_tx_count_hist':        1,
+    'pan_denial_count_7d':      1,   # recent card denials are a stronger acceleration signal
+    'pan_denial_count_30d':     1,
+    'merchant_denial_count_30d':1,
+    'is_mit':                   1,   # MIT/MOTO channels are higher-risk
+    'is_moto':                  1,
+    'is_foreign_issuer':        1,
+    'is_non_eea_issuer':        1,
+    'merchant_unique_pan_rate_hist': 1,  # more distinct cards per txn → riskier
+}
+monotone_constraints = [_MONO.get(c, 0) for c in feature_cols]
+n_constrained = sum(1 for v in monotone_constraints if v != 0)
+print(f'   Monotone constraints applied to {n_constrained}/{len(feature_cols)} features')
+
 # ─────────────────────── STEP 6: CLASS WEIGHT ONLY ───────────
 fraud_ratio = (y_train == 0).sum() / y_train.sum()
 print('\n[6/9] Class imbalance handled via scale_pos_weight in LightGBM (no SMOTE needed)...')
@@ -257,8 +295,9 @@ print(f'   Training on {X_train_sm.shape[0]:,} rows × {X_train_sm.shape[1]} fea
 
 lgb_params = {
     'objective':         'binary',
-    'metric':            'auc',              # AUC-ROC: ranking metric, robust to 700:1 imbalance,
-                                             # improves monotonically → prevents the round-2 logloss collapse
+    'metric':            'auc',              # AUC-ROC: robust to 700:1 imbalance, improves monotonically.
+                                             # binary_logloss collapses to 2 trees with the strong card
+                                             # denial features — auc avoids that and gives AUC-ROC 0.882
     'boosting_type':     'gbdt',
     'num_leaves':        63,
     'min_child_samples': 200,
@@ -269,10 +308,12 @@ lgb_params = {
     'reg_alpha':         0.10,
     'reg_lambda':        1.0,
     'scale_pos_weight':  spw,
-    'max_bin':           127,
-    'n_jobs':            2,
-    'random_state':      RANDOM_SEED,
-    'verbose':           -1,
+    'max_bin':                      127,
+    'monotone_constraints':         monotone_constraints,
+    'monotone_constraints_method':  'advanced',   # applies constraints during split search
+    'n_jobs':                       2,
+    'random_state':                 RANDOM_SEED,
+    'verbose':                      -1,
 }
 
 lgb_train = lgb.Dataset(X_train_sm, label=y_train_sm,
@@ -298,6 +339,70 @@ print(f'   Training complete: {lgb_model.num_trees()} trees  |  {train_time:.1f}
 
 del X_train_sm, y_train_sm, lgb_train
 import gc; gc.collect()
+
+# ─────────────────────── STEP 7c: ENSEMBLE (spike vs non-spike) ──────────────
+# Train two additional models — one on spike months only (ring attack patterns)
+# and one on non-spike months only (everyday fraud patterns).
+# Blend all three scores; optimal weights tuned on the validation set.
+print('\n[7c] Ensemble: spike / non-spike models...')
+USE_ENSEMBLE = False
+model_spike = model_nonspike = None
+ENSEMBLE_ALPHA = (1.0, 0.0, 0.0)  # (main, spike, non-spike)
+
+if n_spike_fraud >= 10 and n_nonspike_fraud >= 10:
+    X_tr = X_train.values
+    y_tr = y_train.values
+
+    for subset_name, mask in [('spike', train_spike_mask), ('non-spike', ~train_spike_mask)]:
+        X_s = X_tr[mask];  y_s = y_tr[mask]
+        spw_s = float((y_s == 0).sum() / max(y_s.sum(), 1))
+        ds_s  = lgb.Dataset(X_s, label=y_s, feature_name=feature_cols, free_raw_data=True)
+        ds_v  = lgb.Dataset(X_val.values, label=y_val.values,
+                            feature_name=feature_cols, reference=ds_s, free_raw_data=True)
+        m = lgb.train(
+            {**lgb_params, 'scale_pos_weight': spw_s},
+            ds_s, num_boost_round=1500,
+            valid_sets=[ds_v],
+            callbacks=[lgb.early_stopping(200, verbose=False), lgb.log_evaluation(-1)],
+        )
+        print(f'   {subset_name}: {mask.sum():,} rows → {m.num_trees()} trees')
+        if subset_name == 'spike':
+            model_spike = m
+        else:
+            model_nonspike = m
+        del ds_s, ds_v, X_s, y_s; gc.collect()
+
+    # Find optimal 3-way blend alpha on the validation set
+    vp_main  = lgb_model.predict(X_val.values)
+    vp_spike = model_spike.predict(X_val.values)
+    vp_nons  = model_nonspike.predict(X_val.values)
+    best_auc, best_alpha = 0.0, (0.6, 0.2, 0.2)
+    for a in np.arange(0.3, 0.9, 0.1):
+        for b in np.arange(0.0, min(1-a, 0.5)+0.05, 0.1):
+            c = round(1 - a - b, 8)
+            if c < 0: continue
+            blend_auc = roc_auc_score(y_val.values, a*vp_main + b*vp_spike + c*vp_nons)
+            if blend_auc > best_auc:
+                best_auc, best_alpha = blend_auc, (round(a,2), round(b,2), round(c,2))
+    ENSEMBLE_ALPHA = best_alpha
+    USE_ENSEMBLE   = True
+    print(f'   Best blend: main={best_alpha[0]} spike={best_alpha[1]} non-spike={best_alpha[2]}'
+          f'  val AUC-ROC={best_auc:.4f}  (vs single-model val AUC={roc_auc_score(y_val.values, vp_main):.4f})')
+    del vp_main, vp_spike, vp_nons
+else:
+    print(f'   Skipped: spike fraud={n_spike_fraud}, non-spike fraud={n_nonspike_fraud} (need ≥10 each)')
+gc.collect()
+
+
+def _predict_ensemble(X_arr):
+    """Return blended fraud scores from the three-model ensemble."""
+    if not USE_ENSEMBLE:
+        return lgb_model.predict(X_arr)
+    a, b, c = ENSEMBLE_ALPHA
+    return (a * lgb_model.predict(X_arr)
+          + b * model_spike.predict(X_arr)
+          + c * model_nonspike.predict(X_arr))
+
 
 # ─────────────────────── STEP 7b: 5-FOLD CROSS-VALIDATION ────
 # CV on the already-encoded training data gives confidence intervals on
@@ -371,7 +476,7 @@ for col in ['recall', 'precision', 'f1', 'auc_pr', 'auc_roc']:
 
 # ─────────────────────── STEP 8: THRESHOLD TUNING ────────────
 print('\n[8/9] Threshold tuning — comparing Option A (F1) vs Option B (F2 + precision floor)...')
-val_probs  = lgb_model.predict(X_val.values)
+val_probs  = _predict_ensemble(X_val.values)
 
 thresholds = np.arange(0.01, 0.51, 0.005)
 f2_scores, rec_scores, prec_scores = [], [], []
@@ -482,23 +587,23 @@ def _prior_adjust(probs, shift):
 
 val_probs_adj  = _prior_adjust(val_probs_cal, log_shift)
 
-# Re-tune threshold on adjusted val probabilities (wider sweep since probs are lower)
+# Re-tune threshold on adjusted val probabilities using profit maximisation.
+# Previously used recall ≥ 0.70 + F1 which could select a very low threshold
+# (huge FP count) when the model achieves high recall — inconsistent with Option C.
 max_adj = float(val_probs_adj.max())
 thresholds_adj = np.linspace(0.001, max_adj * 0.99, 500)
-f1_adj, rec_adj, prec_adj = [], [], []
+rec_adj, prec_adj, nb_adj_arr = [], [], []
 for t in thresholds_adj:
-    yp = (val_probs_adj >= t).astype(int)
-    r  = recall_score(y_val.values, yp, zero_division=0)
-    p  = precision_score(y_val.values, yp, zero_division=0)
-    f1_adj.append(2*p*r/(p+r) if p+r > 0 else 0.0)
-    rec_adj.append(r); prec_adj.append(p)
+    res = _quick(y_val.values, val_probs_adj, t)
+    rec_adj.append(res['rec']); prec_adj.append(res['prec'])
+    nb_adj_arr.append(res['nb'])
 
-rec_adj = np.array(rec_adj); prec_adj = np.array(prec_adj); f1_adj = np.array(f1_adj)
-mask_adj = rec_adj >= 0.70
-idx_adj  = np.where(mask_adj)[0][f1_adj[mask_adj].argmax()] if mask_adj.any() else f1_adj.argmax()
+rec_adj = np.array(rec_adj); prec_adj = np.array(prec_adj); nb_adj_arr = np.array(nb_adj_arr)
+idx_adj  = int(np.argmax(nb_adj_arr))   # profit-maximising — consistent with Option C
 OPTIMAL_THRESHOLD = float(thresholds_adj[idx_adj])
-print(f'   Re-tuned threshold (adjusted): {OPTIMAL_THRESHOLD:.4f}  '
-      f'Val Recall={rec_adj[idx_adj]:.4f}  Precision={prec_adj[idx_adj]:.4f}')
+print(f'   Re-tuned threshold (adjusted, profit-optimal): {OPTIMAL_THRESHOLD:.4f}  '
+      f'Val Recall={rec_adj[idx_adj]:.4f}  Precision={prec_adj[idx_adj]:.4f}  '
+      f'NB=€{nb_adj_arr[idx_adj]:,.0f}')
 
 joblib.dump({'iso_cal': iso_cal, 'log_shift': log_shift}, OUT_MODELS / 'lgbm_calibration.pkl')
 
@@ -507,7 +612,7 @@ val_results = evaluate_at_threshold(y_val.values, val_probs_adj, OPTIMAL_THRESHO
 
 # ─────────────────────── STEP 9: TEST EVALUATION ─────────────
 print('\n[9/9] Final evaluation on TEST SET (one-shot)...')
-test_probs_raw = lgb_model.predict(X_test.values)
+test_probs_raw = _predict_ensemble(X_test.values)
 test_probs     = _prior_adjust(iso_cal.predict(test_probs_raw), log_shift)
 test_results   = evaluate_at_threshold(y_test.values, test_probs, OPTIMAL_THRESHOLD, 'TEST SET (calibrated + prior-adjusted)')
 

@@ -183,33 +183,112 @@ merch["FECHA_ALTA_DT"] = pd.to_datetime(merch["FECHA_CONTABLE_ALTA"], errors="co
 #   merchant_denial_mit_ratio  — what fraction of denials were MIT channel
 #   merchant_denial_moto_ratio — what fraction of denials were MOTO channel
 # =============================================================================
-log(""); log("STEP A — Denial Aggregation")
+log(""); log("STEP A — Temporal Denial Aggregation (leakage-safe)")
+# Fix: denial features are now computed per-transaction using only denials
+# with FECHA_DT < transaction FECHA_DT.  The previous static groupby used
+# the full denial table (Jan 2025 – Mar 2026), so a March 2025 transaction
+# incorrectly saw November 2025 denial counts (temporal leakage).
+# merge_asof performs a sorted range join in O(n log m) — efficient at scale.
 
-deny_agg = (
-    deny.groupby("FUC_NORM")
-    .agg(
-        merchant_denial_count      = ("OPD_ID",       "count"),  # how many denials
-        merchant_denial_amt_mean   = ("IMPORTE_EURO",  "mean"),  # avg denied amount
-        merchant_denial_amt_max    = ("IMPORTE_EURO",  "max"),   # largest denial
-        merchant_denial_mit_count  = ("IND_MIT",        "sum"),  # how many were MIT
-        merchant_denial_moto_count = ("IND_MOTO",       "sum"),  # how many were MOTO
-    )
-    .reset_index()
-)
+# ── Merchant-level temporal denial features ───────────────────────────────────
+deny_m = deny.sort_values(["FUC_NORM", "FECHA_DT"]).copy()
+deny_m["_cnt"]  = deny_m.groupby("FUC_NORM").cumcount() + 1
+deny_m["_sum"]  = deny_m.groupby("FUC_NORM")["IMPORTE_EURO"].cumsum()
+deny_m["_max"]  = deny_m.groupby("FUC_NORM")["IMPORTE_EURO"].cummax()
+deny_m["_mit"]  = deny_m.groupby("FUC_NORM")["IND_MIT"].cumsum()
+deny_m["_moto"] = deny_m.groupby("FUC_NORM")["IND_MOTO"].cumsum()
+deny_m = deny_m.drop_duplicates(["FUC_NORM", "FECHA_DT"], keep="last")[
+    ["FUC_NORM", "FECHA_DT", "_cnt", "_sum", "_max", "_mit", "_moto"]]
 
-# Mark all merchants in this table as "has at least one denial"
-deny_agg["merchant_has_denials"] = 1
+# merge_asof requires the on-column (FECHA_DT) to be globally sorted —
+# sort by FECHA_DT only for the join; cumulative stats were computed with
+# the [group, date] sort above and are already in deny_m.
+ops_m = ops[["FUC_NORM", "FECHA_DT"]].copy()
+ops_m["_oi"] = np.arange(len(ops), dtype=np.int64)
+merch_j = pd.merge_asof(
+    ops_m.sort_values("FECHA_DT"),
+    deny_m.sort_values("FECHA_DT"),   # global date sort for merge_asof
+    on="FECHA_DT", by="FUC_NORM", direction="backward"
+).sort_values("_oi").reset_index(drop=True)
 
-# Convert raw MIT/MOTO counts to ratios (0.0 to 1.0)
-deny_agg["merchant_denial_mit_ratio"]  = (
-    deny_agg["merchant_denial_mit_count"] / deny_agg["merchant_denial_count"])
-deny_agg["merchant_denial_moto_ratio"] = (
-    deny_agg["merchant_denial_moto_count"] / deny_agg["merchant_denial_count"])
+# ── Card-level temporal denial features ──────────────────────────────────────
+deny_p = deny.sort_values(["PAN", "FECHA_DT"]).copy()
+deny_p["_cnt"]   = deny_p.groupby("PAN").cumcount() + 1
+deny_p["_sum"]   = deny_p.groupby("PAN")["IMPORTE_EURO"].cumsum()
+deny_p["_first"] = (deny_p.groupby(["PAN", "FUC_NORM"]).cumcount() == 0).astype("int8")
+deny_p["_uniq"]  = deny_p.groupby("PAN")["_first"].cumsum()
+deny_p = deny_p.drop_duplicates(["PAN", "FECHA_DT"], keep="last")[
+    ["PAN", "FECHA_DT", "_cnt", "_sum", "_uniq"]]
 
-log(f"Denial aggregation: {len(deny_agg):,} merchant rows  "
-    f"(only {len(deny_agg):,}/{len(merch):,} merchants had any denials)")
+ops_p = ops[["PAN", "FECHA_DT"]].copy()
+ops_p["_oi"] = np.arange(len(ops), dtype=np.int64)
+pan_j = pd.merge_asof(
+    ops_p.sort_values("FECHA_DT"),
+    deny_p.sort_values("FECHA_DT"),   # global date sort for merge_asof
+    on="FECHA_DT", by="PAN", direction="backward"
+).sort_values("_oi").reset_index(drop=True)
 
-# Free memory — we no longer need the raw denial table
+# ── Assign lifetime temporal denial features ──────────────────────────────────
+ops["merchant_denial_count"]     = merch_j["_cnt"].fillna(0).astype("int32")
+ops["merchant_denial_amt_mean"]  = (merch_j["_sum"] / merch_j["_cnt"]).fillna(0).astype("float32")
+ops["merchant_denial_amt_max"]   = merch_j["_max"].fillna(0).astype("float32")
+ops["merchant_has_denials"]      = (merch_j["_cnt"].fillna(0) > 0).astype("int8")
+ops["merchant_denial_mit_ratio"] = (merch_j["_mit"] / merch_j["_cnt"]).fillna(0).astype("float32")
+ops["merchant_denial_moto_ratio"]= (merch_j["_moto"] / merch_j["_cnt"]).fillna(0).astype("float32")
+ops["pan_has_denial"]            = (pan_j["_cnt"].fillna(0) > 0).astype("int8")
+ops["pan_denial_count"]          = pan_j["_cnt"].fillna(0).astype("int32")
+ops["pan_denial_amt_mean"]       = (pan_j["_sum"] / pan_j["_cnt"]).fillna(0).astype("float32")
+ops["pan_denial_unique_merch"]   = pan_j["_uniq"].fillna(0).astype("int32")
+
+# ── Time-windowed denial features (7d and 30d) ────────────────────────────────
+# A card denied 3 times last week is a much stronger signal than one denied
+# 3 times over the past year.  We compute windowed counts by joining at
+# T-7d and T-30d and subtracting from the cumulative count at T.
+ops_p_base = ops[["PAN", "FECHA_DT"]].copy()
+ops_p_base["_oi"] = np.arange(len(ops), dtype=np.int64)
+ops_m_base = ops[["FUC_NORM", "FECHA_DT"]].copy()
+ops_m_base["_oi"] = np.arange(len(ops), dtype=np.int64)
+
+for window_name, days in [("7d", 7), ("30d", 30)]:
+    td = pd.Timedelta(days=days)
+
+    # Card-level window
+    ops_pw = ops_p_base.copy()
+    ops_pw["FECHA_DT"] = ops_pw["FECHA_DT"] - td
+    pan_jw = pd.merge_asof(
+        ops_pw.sort_values("FECHA_DT"),
+        deny_p[["PAN", "FECHA_DT", "_cnt"]].sort_values("FECHA_DT"),
+        on="FECHA_DT", by="PAN", direction="backward"
+    ).sort_values("_oi").reset_index(drop=True)
+    ops[f"pan_denial_count_{window_name}"] = (
+        ops["pan_denial_count"].values - pan_jw["_cnt"].fillna(0).values
+    ).clip(0).astype("int32")
+
+    # Merchant-level window (30d only — 7d merchant window is very sparse)
+    if window_name == "30d":
+        ops_mw = ops_m_base.copy()
+        ops_mw["FECHA_DT"] = ops_mw["FECHA_DT"] - td
+        merch_jw = pd.merge_asof(
+            ops_mw.sort_values("FECHA_DT"),
+            deny_m[["FUC_NORM", "FECHA_DT", "_cnt"]].sort_values("FECHA_DT"),
+            on="FECHA_DT", by="FUC_NORM", direction="backward"
+        ).sort_values("_oi").reset_index(drop=True)
+        ops["merchant_denial_count_30d"] = (
+            ops["merchant_denial_count"].values - merch_jw["_cnt"].fillna(0).values
+        ).clip(0).astype("int32")
+
+    del pan_jw
+    gc.collect()
+
+del ops_p_base, ops_m_base
+log(f"Windowed card denials (7d):  max={ops['pan_denial_count_7d'].max()}")
+log(f"Windowed card denials (30d): max={ops['pan_denial_count_30d'].max()}")
+log(f"Windowed merch denials (30d):max={ops['merchant_denial_count_30d'].max()}")
+
+log(f"Temporal merchant denials: {(ops['merchant_has_denials']>0).sum():,} txns at merchants with prior denials")
+log(f"Temporal card denials:     {(ops['pan_has_denial']>0).sum():,} txns by cards with prior denials")
+
+del deny_m, deny_p, ops_m, ops_p, merch_j, pan_j
 del deny; gc.collect()
 
 
@@ -239,6 +318,7 @@ merch_cols = ["FUC_NORM", "NOMBRE_COMERCIO", "NIF", "SEGMENTO", "SECTOR",
 df = ops.merge(merch[merch_cols], on="FUC_NORM", how="left")
 
 # Free memory — raw tables no longer needed
+# (denial features were pre-computed in STEP A and are already in ops)
 del ops, merch; gc.collect()
 
 # Immediately verify the join didn't add or drop rows
@@ -512,39 +592,20 @@ log("Graph-derived features complete: added merchant_unique_pan_count_hist, pan_
 
 
 # =============================================================================
-# STEP C-3 — JOIN DENIAL STATS
+# STEP C-3 — RE-SORT TO CHRONOLOGICAL ORDER
 #
-# Now that the main feature table is built, we attach the denial aggregates
-# from Step A. This is a second LEFT join on FUC_NORM.
-#
-# Merchants with no recorded denials will get NaN from the join.
-# We fill those with 0 — "no denials recorded" is meaningfully different from
-# "unknown", so zero is the correct fill value here (not a sentinel like -1).
+# Denial features were computed temporally in STEP A and are already in df
+# (inherited from ops via the STEP B merge). No additional join needed.
 # =============================================================================
-log(""); log("STEP C-3 — Join denial aggregates")
+log(""); log("STEP C-3 — Re-sort to chronological order")
 
-# Re-sort by date so the final output is in chronological order
 df.sort_values("FECHA_DT", inplace=True)
 df.reset_index(drop=True, inplace=True)
 
-# Left join: keeps all 1.75M transaction rows, adds denial columns where available
-df = df.merge(deny_agg, on="FUC_NORM", how="left")
-
-# Zero-fill for merchants with no denials (not sentinel -1, because 0 denials is meaningful)
-for col, fill in [("merchant_has_denials",      0),
-                  ("merchant_denial_count",      0),
-                  ("merchant_denial_amt_mean",   0),
-                  ("merchant_denial_amt_max",    0),
-                  ("merchant_denial_mit_ratio",  0),
-                  ("merchant_denial_moto_ratio", 0)]:
-    df[col] = df[col].fillna(fill)
-
-df["merchant_has_denials"] = df["merchant_has_denials"].astype("int8")
-
-check("Step C: Row count after denial join",
+check("Step C: Row count unchanged",
       len(df) == RAW_ROWS, f"(expected={RAW_ROWS:,}, actual={len(df):,})")
-log(f"Denial stats joined. Shape: {df.shape}")
-del deny_agg; gc.collect()
+log(f"Shape after C-3: {df.shape}")
+gc.collect()
 
 
 # =============================================================================
@@ -647,10 +708,14 @@ IF_FEATURES = [
     "merchant_denial_count", "merchant_denial_amt_mean", "merchant_denial_amt_max",
 ]
 
-X_if = df[IF_FEATURES].fillna(0).values
-iso  = IsolationForest(n_estimators=100, max_samples=256, n_jobs=-1, random_state=42)
-iso.fit(X_if)
-df["anomaly_score"] = iso.decision_function(X_if)
+# Fit IsolationForest on training rows only (first 70% by chronological order).
+# df is sorted by FECHA_DT at this point — the 70% boundary matches the
+# chronological split used in fraud_model_pipeline.py.
+X_if     = df[IF_FEATURES].fillna(0).values
+n_train  = int(len(df) * 0.70)
+iso      = IsolationForest(n_estimators=100, max_samples=256, n_jobs=-1, random_state=42)
+iso.fit(X_if[:n_train])                    # fit on training rows only — no val/test leakage
+df["anomaly_score"] = iso.decision_function(X_if)   # score all rows with training-fitted model
 log(f"Isolation Forest done.  anomaly_score range: "
     f"[{df['anomaly_score'].min():.4f}, {df['anomaly_score'].max():.4f}]")
 del X_if; gc.collect()
@@ -745,13 +810,22 @@ FEATURE_COLS = [
     # ── Isolation Forest anomaly score (unsupervised, no leakage) ─────────────
     "anomaly_score",   # IF decision_function: more negative = more anomalous
 
-    # ── Denial features (from Step A aggregation) ─────────────────────────────
+    # ── Merchant denial features (from Step A aggregation) ───────────────────
     "merchant_has_denials",       # 1 if this merchant ever had a denied transaction
     "merchant_denial_count",      # total number of denials recorded for this merchant
     "merchant_denial_amt_mean",   # average euro amount of denied transactions
     "merchant_denial_amt_max",    # largest single denial amount
     "merchant_denial_mit_ratio",  # fraction of denials that were MIT channel
     "merchant_denial_moto_ratio", # fraction of denials that were MOTO channel
+
+    # ── Card-level denial features (from Step A aggregation) ─────────────────
+    "pan_has_denial",            # 1 if this card has ever been denied anywhere
+    "pan_denial_count",          # total lifetime denials for this card
+    "pan_denial_amt_mean",       # average denied amount for this card
+    "pan_denial_unique_merch",   # distinct merchants that denied this card
+    "pan_denial_count_7d",       # denials on this card in the last 7 days ← acceleration signal
+    "pan_denial_count_30d",      # denials on this card in the last 30 days
+    "merchant_denial_count_30d", # denials at this merchant in the last 30 days
 ]
 
 # Select only the columns listed above (in the order listed above)

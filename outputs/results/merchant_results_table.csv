@@ -1,2 +1,2 @@
 Model,Temperature,Threshold,LightGBM_features,Cal_Recall,Cal_Precision,Cal_F1,Cal_AUC_PR,Cal_AUC_ROC,CV_recall_mean,CV_precision_mean,CV_f2_mean,CV_auc_pr_mean,CV_recall_std,CV_precision_std,CV_f2_std,CV_auc_pr_std,TP,FP,FN,TN
-MLP v2 (calibrated),5.1828,0.9,True,0.7605,0.738,0.7491,0.7917,0.961,0.8811,0.4609,0.5967,0.8377,0.0623,0.1087,0.0922,0.0556,200,71,63,5090
+MLP v2 (calibrated),4.599,0.905,True,0.8061,0.6997,0.7491,0.8244,0.9778,0.9258,0.5735,0.7016,0.8969,0.0362,0.1222,0.0863,0.0262,212,91,51,5070

@@ -66,8 +66,9 @@ warnings.filterwarnings('ignore')
 # ─── CONFIG ──────────────────────────────────────────────────────────────────
 SCRIPT_DIR    = Path(__file__).parent
 DATA_PATH     = SCRIPT_DIR / 'outputs' / 'features' / 'merged_features_v3.csv'
-LGBM_MODEL    = SCRIPT_DIR / 'outputs' / 'models' / 'fraud_model_lgbm.pkl'
-LGBM_ENCODERS = SCRIPT_DIR / 'outputs' / 'models' / 'fraud_encoders.pkl'
+LGBM_MODEL      = SCRIPT_DIR / 'outputs' / 'models' / 'fraud_model_lgbm.pkl'
+LGBM_ENCODERS   = SCRIPT_DIR / 'outputs' / 'models' / 'fraud_encoders.pkl'
+CATBOOST_MODEL  = SCRIPT_DIR / 'outputs' / 'models' / 'catboost_model.pkl'
 OUT_MODELS    = SCRIPT_DIR / 'outputs' / 'models'
 OUT_CHARTS    = SCRIPT_DIR / 'outputs' / 'charts' / 'merchant_nn'
 OUT_RESULTS   = SCRIPT_DIR / 'outputs' / 'results'
@@ -276,8 +277,9 @@ AGG_SPEC = {col: agg for col, agg in {
     'is_foreign_issuer':    'mean', 'is_non_eea_issuer':    'mean',
     'is_non_euro':          'mean', 'is_negative_amount':   'mean',
     'has_fx_discrepancy':   'mean', 'amount_zscore':        'mean',
-    'pan_tx_count_1d':      'mean', 'pan_tx_count_7d':      'mean',
-    'pan_tx_count_30d':     'mean',
+    'pan_tx_count_1d':        'mean', 'pan_tx_count_7d':        'mean',
+    'pan_tx_count_30d':       'mean',
+    'pan_denial_count_7d':    'mean', 'pan_denial_count_30d':   'mean',
 }.items() if col in df.columns}
 
 agg_df = df.groupby('FUC_NORM').agg(AGG_SPEC)
@@ -309,6 +311,8 @@ STATIC_COLS = [c for c in [
     'merchant_denial_mit_ratio', 'merchant_denial_moto_ratio',
     # graph features (phase2) — static per merchant, no fraud-label leakage
     'merchant_degree_global', 'merchant_component_size', 'merchant_hits_hub',
+    # time-windowed denial acceleration (merchant-level, phase1)
+    'merchant_denial_count_30d',
 ] if c in df.columns]
 
 static_df = df.groupby('FUC_NORM')[STATIC_COLS].first().reset_index()
@@ -324,12 +328,53 @@ merch_df['label'] = (merch_df['merchant_fraud_rate'] > global_fraud_rate).astype
 print(f'   Merchants: {len(merch_df):,}  |  High-risk: {merch_df["label"].sum()} ({merch_df["label"].mean()*100:.1f}%)')
 
 
-# ─── STEP 2: LGBM-DERIVED FEATURES ───────────────────────────────────────────
-print('\n[2/8] Adding LightGBM-derived merchant features...')
+# ─── STEP 2: TRANSACTION MODEL FEEDBACK FEATURES ─────────────────────────────
+# Prefer CatBoost (native categoricals, no OHE/LOO needed).
+# Falls back to LightGBM if catboost_model.pkl is not found.
+print('\n[2/8] Adding transaction model feedback features...')
 
-HAS_LGBM = LGBM_MODEL.exists() and LGBM_ENCODERS.exists()
+HAS_CATBOOST = CATBOOST_MODEL.exists()
+HAS_LGBM     = LGBM_MODEL.exists() and LGBM_ENCODERS.exists()
 
-if HAS_LGBM:
+if HAS_CATBOOST:
+    from catboost import CatBoostClassifier, Pool as CBPool
+    cb_pkg   = joblib.load(CATBOOST_MODEL)
+    cb_main  = cb_pkg['model_main']
+    cb_nons  = cb_pkg['model_nonspike']
+    cb_alpha = cb_pkg['alpha']        # (main_w, nonspike_w)
+    cb_thr   = cb_pkg['threshold']
+    cb_feats = cb_pkg['feature_cols']
+    cb_cats  = cb_pkg['cat_indices']
+
+    X_cb = df.drop(columns=['OPE_ID', 'FUC_NORM', 'FECHA_DT', 'IND_FRAUDE'], errors='ignore').copy()
+    # CatBoost needs string categoricals — fill NaN with 'Unknown'
+    cat_cols_cb = [cb_feats[i] for i in cb_cats if cb_feats[i] in X_cb.columns]
+    for col in cat_cols_cb:
+        X_cb[col] = X_cb[col].fillna('Unknown').astype(str)
+
+    # Keep only features the model was trained on
+    X_cb = X_cb[[c for c in cb_feats if c in X_cb.columns]]
+    cb_pool = CBPool(X_cb, cat_features=[i for i, c in enumerate(X_cb.columns) if c in cat_cols_cb],
+                     feature_names=list(X_cb.columns))
+
+    probs = (cb_alpha[0] * cb_main.predict_proba(cb_pool)[:, 1]
+           + cb_alpha[1] * cb_nons.predict_proba(cb_pool)[:, 1])
+
+    tx_agg = (
+        pd.DataFrame({'FUC_NORM': df['FUC_NORM'].values, 'prob': probs,
+                      'above_thr': (probs >= cb_thr).astype(int)})
+        .groupby('FUC_NORM')
+        .agg(lgbm_prob_mean=('prob', 'mean'), lgbm_prob_max=('prob', 'max'),
+             lgbm_prob_std=('prob', 'std'),   lgbm_pct_flagged=('above_thr', 'mean'))
+        .reset_index()
+    )
+    tx_agg['lgbm_prob_std'] = tx_agg['lgbm_prob_std'].fillna(0)
+    merch_df = merch_df.merge(tx_agg, on='FUC_NORM', how='left')
+    LGBM_FEATS = ['lgbm_prob_mean', 'lgbm_prob_max', 'lgbm_prob_std', 'lgbm_pct_flagged']
+    print(f'   Added 4 CatBoost feedback features (native categoricals, no OHE/LOO)')
+    del X_cb, cb_pool, tx_agg, probs; gc.collect()
+
+elif HAS_LGBM:
     lgbm_pkg   = joblib.load(LGBM_MODEL)
     lgbm_enc   = joblib.load(LGBM_ENCODERS)
     lgbm_mdl   = lgbm_pkg['model']
@@ -341,31 +386,23 @@ if HAS_LGBM:
 
     X_sc = df.drop(columns=['OPE_ID', 'FUC_NORM', 'FECHA_DT', 'IND_FRAUDE'], errors='ignore').copy()
     X_sc['DIVISA'] = X_sc['DIVISA'].where(X_sc['DIVISA'].isin(top_divisa), other='DIVISA_other')
-
     cat_te_l  = [c for c in ['SECTOR', 'PAIS_EMISOR', 'LOCALIDAD'] if c in X_sc.columns]
-    # Derive OHE columns from the saved encoder — robust to future CAT_ONEHOT changes
     cat_ohe_l = list(ohe_lgbm.feature_names_in_)
-    # Ensure all expected OHE columns exist in X_sc; fill missing ones with 'UNKNOWN'
     for col in cat_ohe_l:
         if col not in X_sc.columns:
             X_sc[col] = 'UNKNOWN'
     X_sc[cat_te_l] = loo_lgbm.transform(X_sc[cat_te_l]).astype('float32')
-
     ohe_arr = ohe_lgbm.transform(X_sc[cat_ohe_l]).astype('float32')
     ohe_tmp = pd.DataFrame(ohe_arr, columns=ohe_lgbm.get_feature_names_out(cat_ohe_l), index=X_sc.index)
     X_sc.drop(columns=cat_ohe_l, inplace=True)
     for c in ohe_tmp.columns: X_sc[c] = ohe_tmp[c].values
-
     X_sc.columns = [re.sub(r'[^A-Za-z0-9_]', '_', str(c)) for c in X_sc.columns]
     available  = [c for c in feat_lgbm if c in X_sc.columns]
     lgbm_probs = lgbm_mdl.predict(X_sc[available].values)
 
     lgbm_agg = (
-        pd.DataFrame({
-            'FUC_NORM':    df['FUC_NORM'].values,
-            'prob':        lgbm_probs,
-            'above_thr':   (lgbm_probs >= lgbm_thr).astype(int),
-        })
+        pd.DataFrame({'FUC_NORM': df['FUC_NORM'].values, 'prob': lgbm_probs,
+                      'above_thr': (lgbm_probs >= lgbm_thr).astype(int)})
         .groupby('FUC_NORM')
         .agg(lgbm_prob_mean=('prob', 'mean'), lgbm_prob_max=('prob', 'max'),
              lgbm_prob_std=('prob', 'std'),   lgbm_pct_flagged=('above_thr', 'mean'))
@@ -373,14 +410,17 @@ if HAS_LGBM:
     )
     lgbm_agg['lgbm_prob_std'] = lgbm_agg['lgbm_prob_std'].fillna(0)
     merch_df = merch_df.merge(lgbm_agg, on='FUC_NORM', how='left')
-    for c in ['lgbm_prob_mean', 'lgbm_prob_max', 'lgbm_prob_std', 'lgbm_pct_flagged']:
-        merch_df[c] = merch_df[c].fillna(0)
     LGBM_FEATS = ['lgbm_prob_mean', 'lgbm_prob_max', 'lgbm_prob_std', 'lgbm_pct_flagged']
-    print(f'   Added 4 LightGBM features: lgbm_prob_mean / max / std / pct_flagged')
+    print(f'   Added 4 LightGBM feedback features (fallback — CatBoost not found)')
     del X_sc, lgbm_agg, lgbm_probs, ohe_tmp; gc.collect()
+
 else:
     LGBM_FEATS = []
-    print('   [SKIP] fraud_model_lgbm.pkl not found — run fraud_model_pipeline.py to enable')
+    print('   [SKIP] No transaction model found — run catboost_pipeline.py or fraud_model_pipeline.py')
+
+for c in LGBM_FEATS:
+    if c in merch_df.columns:
+        merch_df[c] = merch_df[c].fillna(0)
 
 del df, chunks, agg_df, static_df; gc.collect()
 
