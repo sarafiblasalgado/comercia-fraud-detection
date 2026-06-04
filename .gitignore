@@ -30,3 +30,7 @@ venv/
 *.synctex.gz
 *.fls
 *.fdb_latexmk
+
+# LSTM hybrid — large sequence/embedding files (GB-scale)
+outputs/hybrid/splits/
+outputs/hybrid/features/

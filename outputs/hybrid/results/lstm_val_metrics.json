@@ -1,0 +1,8 @@
+{
+  "epoch": 6,
+  "train_loss": 2.523182,
+  "val_loss": 5.11024,
+  "val_pr_auc": 0.001258,
+  "val_roc_auc": 0.542007,
+  "elapsed_s": 273.5
+}

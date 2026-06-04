@@ -1,0 +1,9 @@
+{
+  "input_dim": 17,
+  "hidden_dim": 64,
+  "num_layers": 2,
+  "dropout": 0.3,
+  "T": 20,
+  "best_epoch": 6,
+  "best_val_pr_auc": 0.001258
+}
