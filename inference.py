@@ -215,6 +215,89 @@ def explain_transaction(features: dict, top_n: int = 8) -> dict:
     }
 
 
+def daily_briefing(alerts: list[dict], merchant_threshold: float = 0.875) -> dict:
+    """
+    Summarise a day's flagged alerts grouped by merchant with recommended actions.
+
+    Args:
+        alerts: list of dicts, each with 'fuc_norm', 'fraud_probability',
+                and optionally 'amount', 'transaction_id'.
+        merchant_threshold: merchant NN score above which a merchant is high-risk.
+
+    Returns:
+        {
+            "total_alerts": int,
+            "merchants": [
+                {
+                    "merchant_id": str,
+                    "n_alerts": int,
+                    "avg_fraud_prob": float,
+                    "max_fraud_prob": float,
+                    "total_amount": float,
+                    "merchant_risk_score": float | None,
+                    "is_high_risk_merchant": bool,
+                    "action": str   # "BLOCK" / "INVESTIGATE" / "MONITOR"
+                },
+                ...
+            ],
+            "summary": str,
+        }
+    """
+    from collections import defaultdict
+    groups: dict = defaultdict(list)
+    for alert in alerts:
+        fuc = str(alert.get("fuc_norm", "unknown")).strip().zfill(9)
+        groups[fuc].append(alert)
+
+    merchant_summaries = []
+    for fuc, txns in groups.items():
+        probs  = [float(t.get("fraud_probability", 0)) for t in txns]
+        amounts = [float(t.get("amount", 0)) for t in txns]
+        merch  = score_merchant(fuc)
+        m_score = merch.get("risk_score")
+        is_hr   = bool(m_score and m_score >= merchant_threshold)
+
+        avg_p = sum(probs) / len(probs)
+        max_p = max(probs)
+
+        if is_hr and max_p >= 0.05:
+            action = "BLOCK"
+        elif max_p >= 0.05 or len(txns) >= 3:
+            action = "INVESTIGATE"
+        else:
+            action = "MONITOR"
+
+        merchant_summaries.append({
+            "merchant_id":           fuc,
+            "n_alerts":              len(txns),
+            "avg_fraud_prob":        round(avg_p, 4),
+            "max_fraud_prob":        round(max_p, 4),
+            "total_amount":          round(sum(amounts), 2),
+            "merchant_risk_score":   round(m_score, 4) if m_score else None,
+            "is_high_risk_merchant": is_hr,
+            "action":                action,
+        })
+
+    merchant_summaries.sort(
+        key=lambda x: (x["action"] == "BLOCK", x["n_alerts"], x["max_fraud_prob"]),
+        reverse=True,
+    )
+
+    n_block   = sum(1 for m in merchant_summaries if m["action"] == "BLOCK")
+    n_invest  = sum(1 for m in merchant_summaries if m["action"] == "INVESTIGATE")
+    summary   = (
+        f"{len(alerts)} alerts across {len(merchant_summaries)} merchants. "
+        f"Recommended: {n_block} BLOCK, {n_invest} INVESTIGATE, "
+        f"{len(merchant_summaries) - n_block - n_invest} MONITOR."
+    )
+
+    return {
+        "total_alerts": len(alerts),
+        "merchants":    merchant_summaries,
+        "summary":      summary,
+    }
+
+
 def score_batch(transactions: list[dict]) -> list[dict]:
     """
     Score a list of transactions efficiently (single model call).
@@ -277,7 +360,6 @@ if __name__ == "__main__":
         "is_moto": 0,
         "tx_hour": 2,
         "tx_day_of_week": 1,
-        "tx_month": 10,
         "is_weekend": 0,
         "is_night": 1,
         "is_foreign_issuer": 1,
@@ -294,6 +376,8 @@ if __name__ == "__main__":
         "pan_tx_count_1d": 3,
         "pan_tx_count_7d": 5,
         "pan_tx_count_30d": 10,
+        "pan_days_since_last_tx": 1,
+        "pan_days_since_last_denial": 2,
         "SECTOR": "Hoteles",
         "PAIS_EMISOR": "Rusia",
         "LOCALIDAD": "MADRID",

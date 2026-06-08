@@ -3,33 +3,33 @@
 ║     COMERCIA — MERCHANT RISK MODEL v2  BUSINESS IMPACT      ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  Model:          Merchant-Level Neural Network v2 (PyTorch) ║
-║  Architecture:   MLP  59 → 128 → 64 → 32 → 1             ║
+║  Architecture:   MLP  56 → 128 → 64 → 32 → 1             ║
 ║  CatBoost feats: YES — 4 features added                    ║
-║  Calibration:    Temperature scaling  T = 4.5990           ║
+║  Calibration:    Temperature scaling  T = 5.3438           ║
 ║  CV folds:       5                                          ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  CROSS-VALIDATION (mean ± std, 5 folds)                    ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Recall:      92.6% ±  3.6%                       ║
-║  Precision:   57.4% ± 12.2%                       ║
-║  F1 Score:   0.7016 ± 0.0863                      ║
-║  AUC-PR:     0.8969 ± 0.0262                      ║
+║  Recall:      95.2% ±  3.4%                       ║
+║  Precision:   52.4% ±  9.6%                       ║
+║  F1 Score:   0.6710 ± 0.0761                      ║
+║  AUC-PR:     0.9057 ± 0.0286                      ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  CALIBRATION SET PERFORMANCE                                 ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Recall (high-risk merchants caught):  80.6%             ║
-║  Precision (flag accuracy):            70.0%             ║
-║  F1 Score:                            0.7491              ║
-║  AUC-PR:                              0.8244              ║
-║  AUC-ROC:                             0.9778              ║
-║  High-risk caught (TP):          212                      ║
-║  High-risk missed (FN):           51                      ║
-║  False alarms (FP):               91                      ║
+║  Recall (high-risk merchants caught):  75.3%             ║
+║  Precision (flag accuracy):            78.3%             ║
+║  F1 Score:                            0.7674              ║
+║  AUC-PR:                              0.8191              ║
+║  AUC-ROC:                             0.9872              ║
+║  High-risk caught (TP):          198                      ║
+║  High-risk missed (FN):           65                      ║
+║  False alarms (FP):               55                      ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  FINANCIAL IMPACT ESTIMATE                                   ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Est. fraud losses prevented:   € 1,060,000            ║
-║  Est. missed fraud losses:      €   255,000            ║
-║  Merchant investigation cost:   €   151,500            ║
-║  Estimated net benefit:         €   908,500            ║
+║  Est. fraud losses prevented:   €   990,000            ║
+║  Est. missed fraud losses:      €   325,000            ║
+║  Merchant investigation cost:   €   126,500            ║
+║  Estimated net benefit:         €   863,500            ║
 ╚══════════════════════════════════════════════════════════════╝

@@ -15,7 +15,7 @@ Usage:
 
 import json
 import anthropic
-from inference import score_transaction, score_merchant, explain_transaction, score_batch
+from inference import score_transaction, score_merchant, explain_transaction, score_batch, daily_briefing
 
 client = anthropic.Anthropic()
 MODEL  = "claude-opus-4-8"
@@ -118,6 +118,37 @@ TOOLS = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "daily_briefing",
+        "description": (
+            "Generate a prioritised action list from today's flagged alerts. "
+            "Groups alerts by merchant, ranks merchants by number of flagged transactions "
+            "and average fraud probability, and recommends actions (block / investigate / monitor). "
+            "Call this when the analyst asks for a daily summary, what to action today, "
+            "or which merchants need attention."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "alerts": {
+                    "type": "array",
+                    "description": (
+                        "List of flagged transaction dicts. Each must include "
+                        "'fuc_norm' (merchant ID), 'fraud_probability', and optionally "
+                        "'amount', 'transaction_id'."
+                    ),
+                    "items": {"type": "object", "additionalProperties": True},
+                },
+                "merchant_threshold": {
+                    "type": "number",
+                    "description": "Merchant NN score threshold for high-risk flag (default 0.875).",
+                    "default": 0.875,
+                },
+            },
+            "required": ["alerts"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 # ── Tool executor ──────────────────────────────────────────────────────────────
@@ -139,6 +170,11 @@ def _execute_tool(name: str, inputs: dict) -> str:
             indexed = [{"index": i, **s} for i, s in enumerate(scores)]
             indexed.sort(key=lambda x: x["fraud_probability"], reverse=True)
             result  = {"ranked_alerts": indexed, "total": len(indexed)}
+        elif name == "daily_briefing":
+            result = daily_briefing(
+                inputs["alerts"],
+                merchant_threshold=inputs.get("merchant_threshold", 0.875),
+            )
         else:
             result = {"error": f"Unknown tool: {name}"}
     except Exception as exc:
@@ -151,11 +187,12 @@ def _execute_tool(name: str, inputs: dict) -> str:
 
 SYSTEM = """You are a fraud detection analyst assistant for Comercia's MIT/MOTO transaction system.
 
-You have access to four tools:
+You have access to five tools:
 - score_transaction: get a fraud probability and flag decision for a transaction
 - score_merchant: get a merchant's risk profile and percentile
 - explain_transaction: get SHAP feature contributions explaining a score
 - score_batch: score and rank multiple transactions at once
+- daily_briefing: summarise a day's flagged alerts grouped by merchant and risk level
 
 When answering:
 - Be concise and direct — the analyst team is busy
@@ -163,10 +200,15 @@ When answering:
 - Quote specific numbers (fraud probability, percentile, threshold)
 - Highlight the top 2-3 drivers when explaining a score
 - For batches, give a ranked summary — don't list every transaction
+- For merchant decisions: catching even one TP triggers a full review that blocks
+  all remaining fraud at that merchant — so merchant-level recall is the headline metric
 
-Economic context: the decision threshold is ~8% precision break-even.
-A fraud_probability above threshold means the case is worth investigating.
-The merchant NN threshold is 0.875 (high-risk flag)."""
+Economic context:
+- Alert cost: €2.49 per transaction reviewed (confirmed by Comercia)
+- Average fraud value: €180 per case (business cost, not just transaction amount)
+- Break-even precision: 1.38% — well below our operating precision of ~4%
+- The merchant NN threshold is 0.875 (high-risk merchant flag)
+- Two-tier mode: score merchant NN first, then CatBoost only on flagged merchants"""
 
 
 # ── Agent loop ─────────────────────────────────────────────────────────────────
@@ -275,12 +317,13 @@ if __name__ == "__main__":
                     "is_foreign_issuer":     1,
                     "is_non_eea_issuer":     1,
                     "pan_denial_count":      5,
-                    "pan_denial_count_7d":   3,
-                    "pan_has_denial":        1,
-                    "is_round_amount":       1,
-                    "tx_hour":               2,
-                    "tx_month":              10,
-                    "MARCA_TARJETA":         "MASTERCARD",
+                    "pan_denial_count_7d":        3,
+                    "pan_has_denial":             1,
+                    "pan_days_since_last_tx":     1,
+                    "pan_days_since_last_denial": 2,
+                    "is_round_amount":            1,
+                    "tx_hour":                    2,
+                    "MARCA_TARJETA":              "MASTERCARD",
                     "SECTOR":                "Hoteles",
                     "pan_tx_count_1d":       3,
                     "pan_tx_count_7d":       5,

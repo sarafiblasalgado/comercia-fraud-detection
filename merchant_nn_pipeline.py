@@ -65,7 +65,9 @@ warnings.filterwarnings('ignore')
 
 # ─── CONFIG ──────────────────────────────────────────────────────────────────
 SCRIPT_DIR    = Path(__file__).parent
-DATA_PATH     = SCRIPT_DIR / 'outputs' / 'features' / 'merged_features_v3.csv'
+# Use parquet cache (882 MB, loads in ~2s) — fallback to CSV if not found
+PARQUET_PATH  = SCRIPT_DIR / 'outputs' / 'features' / 'merged_features_v2.parquet'
+DATA_PATH     = SCRIPT_DIR / 'outputs' / 'features' / 'merged_features_v2.csv'
 LGBM_MODEL      = SCRIPT_DIR / 'outputs' / 'models' / 'fraud_model_lgbm.pkl'
 LGBM_ENCODERS   = SCRIPT_DIR / 'outputs' / 'models' / 'fraud_encoders.pkl'
 CATBOOST_MODEL  = SCRIPT_DIR / 'outputs' / 'models' / 'catboost_model.pkl'
@@ -88,10 +90,11 @@ N_FOLDS       = 5
 
 torch.manual_seed(RANDOM_SEED)
 np.random.seed(RANDOM_SEED)
+torch.set_num_threads(14)   # use all available CPU cores for PyTorch ops
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-print(f'\nDevice: {device}')
+print(f'\nDevice: {device}  |  PyTorch threads: {torch.get_num_threads()}')
 
-if not DATA_PATH.exists():
+if not PARQUET_PATH.exists() and not DATA_PATH.exists():
     raise FileNotFoundError(f'Run phase1_merge_annotated.py first → {DATA_PATH}')
 
 
@@ -261,9 +264,14 @@ def train_model(X_tr, y_tr, X_va, y_va, verbose=True):
 print('\n[1/8] Loading and aggregating to merchant level...')
 t0 = time.time()
 
-chunks = list(pd.read_csv(DATA_PATH, chunksize=200_000, low_memory=False))
-df     = pd.concat(chunks, ignore_index=True)
-print(f'   Loaded {len(df):,} rows  |  {time.time()-t0:.1f}s')
+if PARQUET_PATH.exists():
+    df = pd.read_parquet(PARQUET_PATH)
+    df['FECHA_DT'] = pd.to_datetime(df['FECHA_DT'], errors='coerce')
+    print(f'   Loaded {len(df):,} rows from parquet cache  |  {time.time()-t0:.1f}s')
+else:
+    chunks = list(pd.read_csv(DATA_PATH, chunksize=200_000, low_memory=False))
+    df     = pd.concat(chunks, ignore_index=True)
+    print(f'   Loaded {len(df):,} rows from CSV  |  {time.time()-t0:.1f}s')
 
 global_fraud_rate = df['IND_FRAUDE'].mean()
 print(f'   Global transaction fraud rate: {global_fraud_rate*100:.4f}%')
@@ -422,7 +430,7 @@ for c in TX_FEATS:
     if c in merch_df.columns:
         merch_df[c] = merch_df[c].fillna(0)
 
-del df, chunks, agg_df, static_df; gc.collect()
+del df, agg_df, static_df; gc.collect()
 
 merch_df.to_csv(OUT_FEAT / 'merchant_features.csv', index=False)
 print(f'   Saved: merchant_features.csv  ({merch_df.shape[0]:,} rows × {merch_df.shape[1]} cols)')
