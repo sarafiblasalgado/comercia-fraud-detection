@@ -20,8 +20,9 @@ venv/
 # Jupyter
 .ipynb_checkpoints/
 
-# Env files
+# Env files and secrets
 .env
+secrets.toml
 
 # LaTeX build artefacts
 *.aux

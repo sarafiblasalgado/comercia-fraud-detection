@@ -18,8 +18,17 @@ Requires:
 
 import json
 import os
+import tomllib
+from pathlib import Path
 from openai import OpenAI
 from inference import score_transaction, score_merchant, explain_transaction, score_batch, daily_briefing
+
+# Load secrets.toml if present — falls back to environment variable
+_secrets_path = Path(__file__).parent / "secrets.toml"
+if _secrets_path.exists():
+    with open(_secrets_path, "rb") as _f:
+        _secrets = tomllib.load(_f)
+    os.environ.setdefault("OPENAI_API_KEY", _secrets.get("OPENAI_API_KEY", ""))
 
 _client = None
 MODEL   = "gpt-4o"
