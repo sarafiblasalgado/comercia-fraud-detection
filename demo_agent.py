@@ -13,7 +13,7 @@ Requires ANTHROPIC_API_KEY to be set in your environment.
 import os
 import json
 import time
-from fraud_agent import run_agent
+from fraud_agent import run_agent  # also loads secrets.toml
 
 DIVIDER = "=" * 65
 
@@ -67,8 +67,9 @@ demo1_context = {
 # ── Demo 2: Explain a flagged transaction ────────────────────────────────────
 
 demo2_query = (
-    "Transaction TXN-00445 was flagged by the model. "
-    "Walk me through why — what are the main risk drivers?"
+    "TXN-00445 looks unusual — it's a late-night MOTO transaction with a non-EEA card "
+    "at a new merchant with a high denial rate. Before I escalate, "
+    "can you break down the main risk factors?"
 )
 demo2_context = {
     "transaction_id": "TXN-00445",
@@ -173,15 +174,16 @@ demo4_context = {
 # ── Run all demos ─────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("ERROR: ANTHROPIC_API_KEY not set.")
-        print("Run: export ANTHROPIC_API_KEY=your_key_here")
+    # secrets.toml is loaded automatically by fraud_agent on import
+    if not os.environ.get("OPENAI_API_KEY"):
+        print("ERROR: OPENAI_API_KEY not set.")
+        print("Add it to secrets.toml or run: export OPENAI_API_KEY=your_key_here")
         raise SystemExit(1)
 
     print(f"\n{DIVIDER}")
     print("  COMERCIA FRAUD DETECTION — AGENT DEMO")
     print(f"  {DIVIDER}")
-    print("  Powered by Claude + CatBoost (AUC-ROC 0.936)")
+    print("  Powered by GPT-4o + CatBoost (AUC-ROC 0.936)")
     print(f"{DIVIDER}\n")
 
     demos = [

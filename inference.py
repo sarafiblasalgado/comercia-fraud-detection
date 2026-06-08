@@ -98,11 +98,11 @@ def score_transaction(features: dict) -> dict:
     adjusted   = _prior_adjust(calibrated, log_shift)
 
     if adjusted >= threshold * 2:
-        confidence = "high"
+        confidence = "high risk"
     elif adjusted >= threshold:
-        confidence = "medium"
+        confidence = "medium risk"
     else:
-        confidence = "low"
+        confidence = "low risk"
 
     return {
         "fraud_probability": round(adjusted, 4),
@@ -334,7 +334,7 @@ def score_batch(transactions: list[dict]) -> list[dict]:
 
     results = []
     for p, r in zip(adj_probs, raw):
-        confidence = "high" if p >= threshold * 2 else ("medium" if p >= threshold else "low")
+        confidence = "high risk" if p >= threshold * 2 else ("medium risk" if p >= threshold else "low risk")
         results.append({
             "fraud_probability": round(p, 4),
             "raw_score":         round(float(r), 4),
