@@ -44,7 +44,7 @@
 \noindent\rule{\textwidth}{1pt}
 \vspace{4pt}
 
-This report summarises the development and results of a two-tier fraud detection system for Comercia's MIT and MOTO card transactions. The system delivers a transaction-level net benefit of \textbf{€19,580} per test month and a merchant-level net benefit of \textbf{€908,500}. The headline operational metric is merchant-level recall: the CatBoost model flags at least one fraudulent transaction at \textbf{25\% of all fraudulent merchants}, triggering a review that neutralises all remaining fraud at those merchants downstream.
+This report summarises the development and results of a two-tier fraud detection system for Comercia's MIT and MOTO card transactions. The system delivers a transaction-level net benefit of \textbf{€20,917} per test month and a merchant-level net benefit of \textbf{€908,500}. The headline operational metric is merchant-level recall: the CatBoost model flags at least one fraudulent transaction at \textbf{24\% of all fraudulent merchants}, triggering a review that neutralises all remaining fraud at those merchants downstream.
 
 % ── The Problem ──────────────────────────────────────────────────────────────
 \section{The Problem}
@@ -73,7 +73,7 @@ The pipeline produces 67 leakage-safe features covering card velocity, merchant 
 
 LightGBM collapsed to 1--2 trees. The spike-dominated training set and the post-spike validation set were too different, and the model found its best point in the first couple of rounds and stopped. CatBoost's ordered boosting builds residuals on held-out permutations, which directly addresses this kind of temporal shift. It also handles categorical features natively, reducing encoding noise.
 
-The final CatBoost setup uses a learning rate of 0.02 with up to 2,000 iterations, depth 7, L2 regularisation of 5, row subsampling of 80\%, and monotone constraints on 20 features (more denials, more recent denials, and higher card velocity should mean more fraud, not less). Two sub-models are blended --- one trained on all data, one on non-spike months only --- to capture both ring-attack and normal fraud patterns.
+The final CatBoost setup uses a learning rate of 0.02 with up to 2,000 iterations, depth 7, L2 regularisation of 5, row subsampling of 80\%, and monotone constraints on 20 features. All denial features use strictly historical data (same-day denials excluded) to prevent temporal leakage given the date-level timestamp granularity. The month feature was excluded to prevent the model encoding the October--November spike directly. Two sub-models are blended --- one trained on all data, one on non-spike months only --- to capture both ring-attack and normal fraud patterns.
 
 \subsection*{Merchant Neural Network}
 
@@ -108,18 +108,18 @@ Two things stand out. The model spots the fraud ring in October despite never tr
 
 \subsection*{Transaction models}
 
-With €2.49 per alert, the profit-optimal threshold favours recall over precision. CatBoost achieves the best discrimination (AUC-ROC 0.934) and highest merchant-level recall.
+With €2.49 per alert, the profit-optimal threshold favours recall over precision. CatBoost achieves the best discrimination (AUC-ROC 0.936) and highest merchant-level recall.
 
 \begin{tabular}{lll}
 \toprule
  & \textbf{CatBoost} & LightGBM \\
 \midrule
-AUC-ROC & \textbf{0.934} & 0.883 \\
-Recall & 34.3\% & 26.2\% \\
-Precision & 3.7\% & 3.6\% \\
-Net benefit & \textbf{€19,580} & €14,715 \\
-Merchant recall & \textbf{25.2\%} & 1.5\% \\
-Alerts/day & 143 & 112 \\
+AUC-ROC & \textbf{0.936} & 0.883 \\
+Recall & 35.7\% & 26.2\% \\
+Precision & 3.9\% & 3.6\% \\
+Net benefit & \textbf{€20,917} & €14,715 \\
+Merchant recall & \textbf{24.4\%} & 1.5\% \\
+Alerts/day & 142 & 112 \\
 \bottomrule
 \end{tabular}
 
@@ -144,16 +144,16 @@ Net benefit & & \textbf{€908,500} \\
 
 \subsection*{Two-tier architecture}
 
-Applying the Merchant Neural Network as a first-pass filter before CatBoost raises the merchant-level recall further. At a merchant score threshold of 0.95, just 131 merchants are flagged for review --- covering 60.4\% of all fraudulent merchants in the test period. This is the recommended operating mode for proactive portfolio monitoring.
+Applying the Merchant Neural Network as a first-pass filter before CatBoost raises net benefit to \textbf{€21,843} (best overall). At a merchant score threshold of 0.95, just 131 merchants are flagged for review --- of which 43.8\% of the fraudulent ones are detected. This is the recommended operating mode for proactive portfolio monitoring.
 
 % ── How to Use It ─────────────────────────────────────────────────────────────
 \section{How to Use It}
 
 The system works best as a complement to existing fraud operations, not a replacement for human review. Three operating modes make sense.
 
-\textbf{Transaction alerts (CatBoost):} 143 alerts per day, catching 34\% of individual fraud cases and flagging at least one transaction at 25\% of fraudulent merchants. Each flagged merchant triggers a review that neutralises all remaining fraud there.
+\textbf{Transaction alerts (CatBoost):} 142 alerts per day, catching 36\% of individual fraud cases and flagging at least one transaction at 24\% of fraudulent merchants. Each flagged merchant triggers a review that neutralises all remaining fraud there.
 
-\textbf{Portfolio audit (Two-tier, merchant score $\geq$ 0.95):} Narrows the review universe to 131 high-risk merchants, achieving 60\% merchant-level recall with far less analyst effort. Recommended for weekly portfolio sweeps.
+\textbf{Portfolio audit (Two-tier, merchant score $\geq$ 0.95):} Narrows the review universe to 131 high-risk merchants with 44\% merchant-level recall within that set, using far less analyst effort. Recommended for weekly portfolio sweeps.
 
 \textbf{Merchant monitoring (Merchant MLP):} Identifies the highest-risk merchants for proactive investigation, independent of individual transaction flags.
 

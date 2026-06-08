@@ -50,7 +50,7 @@ for d in (OUT_MODELS, OUT_CHARTS, OUT_RESULTS):
 RANDOM_SEED  = 42
 TARGET       = "IND_FRAUDE"
 DATE_COL     = "FECHA_DT"
-DROP_COLS    = ["OPE_ID", "FUC_NORM", "PAN"]
+DROP_COLS    = ["OPE_ID", "FUC_NORM", "PAN", "tx_month"]  # tx_month removed: could encode spike months
 
 TRAIN_SIZE   = 0.80
 VAL_SIZE     = 0.10
@@ -121,16 +121,21 @@ def evaluate(y_true, y_prob, threshold, label=""):
                 tp=int(tp), fp=int(fp), fn=int(fn), tn=int(tn), nb=nb,
                 threshold=threshold)
 
-def vectorised_profit_threshold(y_true, y_prob, fraud_val=180.0, alert_cost=2.49):
+def vectorised_profit_threshold(y_true, y_prob, amounts=None, alert_cost=2.49):
     """
-    O(N log N) threshold sweep via sort — replaces the 500 x N Python loop.
+    O(N log N) threshold sweep via sort.
+    If amounts provided, uses actual transaction amounts for recovered value.
+    Otherwise falls back to fixed €180 per fraud.
     Returns (best_threshold, best_net_benefit).
     """
     order  = np.argsort(-y_prob)
     y_s    = y_true[order].astype(np.int32)
-    cum_tp = np.cumsum(y_s)
+    if amounts is not None:
+        recovered = np.cumsum(y_s * np.abs(amounts[order]))
+    else:
+        recovered = np.cumsum(y_s) * 180.0
     k      = np.arange(1, len(y_s) + 1)
-    nb_all = cum_tp * fraud_val - k * alert_cost
+    nb_all = recovered - k * alert_cost
     best_k = int(np.argmax(nb_all))
     if best_k + 1 < len(y_prob):
         thr = float((y_prob[order[best_k]] + y_prob[order[best_k + 1]]) / 2)
@@ -182,7 +187,9 @@ y_test   = test_df[TARGET].values.astype("int8")
 X_train       = train_df.drop(columns=[TARGET, DATE_COL] + DROP_COLS, errors="ignore")
 X_val         = val_df.drop(columns=[TARGET, DATE_COL]  + DROP_COLS, errors="ignore")
 X_test        = test_df.drop(columns=[TARGET, DATE_COL] + DROP_COLS, errors="ignore")
-test_fuc_norm = test_df["FUC_NORM"].values.copy()  # needed for merchant-level recall
+test_fuc_norm = test_df["FUC_NORM"].values.copy()   # needed for merchant-level recall
+val_amounts   = val_df["IMPORTE_EURO"].abs().values  # actual amounts for threshold optimisation
+test_amounts  = test_df["IMPORTE_EURO"].abs().values
 
 for split, y, df_ in [("Train", y_train, train_df),
                        ("Val",   y_val,   val_df),
@@ -295,7 +302,7 @@ val_probs_adj = _prior_adjust(val_probs_cal, log_shift)
 print("\n[6/8] Profit-optimal threshold (vectorised sweep) ...")
 t_thr = time.time()
 THRESHOLD, best_nb = vectorised_profit_threshold(y_val, val_probs_adj)
-print(f"   Threshold={THRESHOLD:.4f}  Val NB=€{best_nb:,.0f}  [{time.time()-t_thr:.2f}s]")
+print(f"   Threshold={THRESHOLD:.4f}  Val NB=€{best_nb:,.0f} (€180/case)  [{time.time()-t_thr:.2f}s]")
 val_results = evaluate(y_val, val_probs_adj, THRESHOLD, "VALIDATION SET")
 
 
@@ -307,6 +314,14 @@ test_raw     = (best_alpha[0] * model_main.predict_proba(test_pool)[:, 1]
               + best_alpha[1] * cb_nonspike.predict_proba(test_pool)[:, 1])
 test_probs   = _prior_adjust(iso_cal.predict(test_raw), log_shift)
 test_results = evaluate(y_test, test_probs, THRESHOLD, "TEST SET")
+
+# Real net benefit using actual transaction amounts (not fixed €180)
+_flagged   = (test_probs >= THRESHOLD)
+_tp_amts   = test_amounts[_flagged & (y_test == 1)]
+_n_alerts  = int(_flagged.sum())
+real_nb    = float(_tp_amts.sum() - _n_alerts * 2.49)
+print(f"  Real NB (actual amounts): €{real_nb:,.0f}  "
+      f"(avg fraud amount: €{_tp_amts.mean():.0f}  vs assumed €180)")
 
 # ── Merchant-level recall ─────────────────────────────────────────────────────
 # A merchant is "detected" if ≥1 of its fraud transactions is flagged (TP).

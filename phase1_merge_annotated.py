@@ -207,8 +207,9 @@ ops_m = ops[["FUC_NORM", "FECHA_DT"]].copy()
 ops_m["_oi"] = np.arange(len(ops), dtype=np.int64)
 merch_j = pd.merge_asof(
     ops_m.sort_values("FECHA_DT"),
-    deny_m.sort_values("FECHA_DT"),   # global date sort for merge_asof
-    on="FECHA_DT", by="FUC_NORM", direction="backward"
+    deny_m.sort_values("FECHA_DT"),
+    on="FECHA_DT", by="FUC_NORM", direction="backward",
+    allow_exact_matches=False          # exclude same-day denials (all timestamps = midnight)
 ).sort_values("_oi").reset_index(drop=True)
 
 # ── Card-level temporal denial features ──────────────────────────────────────
@@ -225,8 +226,9 @@ ops_p = ops[["PAN", "FECHA_DT"]].copy()
 ops_p["_oi"] = np.arange(len(ops), dtype=np.int64)
 pan_j = pd.merge_asof(
     ops_p.sort_values("FECHA_DT"),
-    deny_p.sort_values("FECHA_DT"),   # global date sort for merge_asof
-    on="FECHA_DT", by="PAN", direction="backward"
+    deny_p.sort_values("FECHA_DT"),
+    on="FECHA_DT", by="PAN", direction="backward",
+    allow_exact_matches=False          # exclude same-day denials (all timestamps = midnight)
 ).sort_values("_oi").reset_index(drop=True)
 
 # ── Assign lifetime temporal denial features ──────────────────────────────────
@@ -266,7 +268,8 @@ for window_name, days in [("7d", 7), ("30d", 30)]:
     pan_jw = pd.merge_asof(
         ops_pw.sort_values("FECHA_DT"),
         deny_p[["PAN", "FECHA_DT", "_cnt"]].sort_values("FECHA_DT"),
-        on="FECHA_DT", by="PAN", direction="backward"
+        on="FECHA_DT", by="PAN", direction="backward",
+        allow_exact_matches=False
     ).sort_values("_oi").reset_index(drop=True)
     ops[f"pan_denial_count_{window_name}"] = (
         ops["pan_denial_count"].values - pan_jw["_cnt"].fillna(0).values
@@ -279,7 +282,8 @@ for window_name, days in [("7d", 7), ("30d", 30)]:
         merch_jw = pd.merge_asof(
             ops_mw.sort_values("FECHA_DT"),
             deny_m[["FUC_NORM", "FECHA_DT", "_cnt"]].sort_values("FECHA_DT"),
-            on="FECHA_DT", by="FUC_NORM", direction="backward"
+            on="FECHA_DT", by="FUC_NORM", direction="backward",
+            allow_exact_matches=False
         ).sort_values("_oi").reset_index(drop=True)
         ops["merchant_denial_count_30d"] = (
             ops["merchant_denial_count"].values - merch_jw["_cnt"].fillna(0).values
