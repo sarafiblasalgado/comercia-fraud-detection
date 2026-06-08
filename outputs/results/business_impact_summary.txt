@@ -9,7 +9,8 @@
 ╠══════════════════════════════════════════════════════════════╣
 ║  DETECTION PERFORMANCE                                       ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Recall (fraud cases caught):   26.2%                  ║
+║  Transaction recall:            26.2%                  ║
+║  MERCHANT-LEVEL RECALL:          1.5%  ← headline metric     ║
 ║  Precision (alert accuracy):     3.6%                  ║
 ║  F2 Score:                     0.1160                 ║
 ║  AUC-PR:                       0.0135                 ║
@@ -17,24 +18,30 @@
 ║  Fraud cases missed (FN):           374                      ║
 ║  False alarms raised (FP):        3,572                      ║
 ║  False alarms / 1,000 txns:        3.60                      ║
+║  Fraudulent merchants detected:    2 / 131                  ║
 ╠══════════════════════════════════════════════════════════════╣
-║  FINANCIAL IMPACT ESTIMATE (avg fraud txn ≈ €180)         ║
+║  OPERATIONAL VOLUME                                          ║
+║  ─────────────────────────────────────────────────────────  ║
+║  Alerts per day (test period):      112                      ║
+║  Fraud catches per day:             4.0                      ║
+╠══════════════════════════════════════════════════════════════╣
+║  FINANCIAL IMPACT (avg fraud ≈ €180  |  €2.49/alert)    ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Estimated fraud value caught:  €    23,940            ║
 ║  Estimated missed fraud cost:   €    67,320            ║
-║  Alert investigation cost:      €    55,575            ║
-║  Estimated net benefit:         €   -31,635            ║
+║  Alert investigation cost:      €     9,225            ║
+║  Estimated net benefit:         €    14,715            ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  TOP-K ALERT RANKING — FINANCIAL IMPACT PER OPERATING POINT ║
-║  (avg fraud €180  |  €15 per alert reviewed)                   ║
+║  (avg fraud €180  |  €2 per alert reviewed)                   ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║   K    Prec   Rec  Fraud  Val caught  Review cost  Net €   ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  100      7%    1%      7  €    1,260   €   1,500  €   -240  ║
-║  250      5%    3%     13  €    2,340   €   3,750  € -1,410  ║
-║  500      4%    4%     21  €    3,780   €   7,500  € -3,720  ║
-║  1,000    4%    8%     43  €    7,740   €  15,000  € -7,260  ║
-║  2,000    4%   15%     76  €   13,680   €  30,000  €-16,320  ║
+║  100      7%    1%      7  €    1,260   €     249  €  1,011  ║
+║  250      5%    3%     13  €    2,340   €     622  €  1,718  ║
+║  500      4%    4%     21  €    3,780   €   1,245  €  2,535  ║
+║  1,000    4%    8%     43  €    7,740   €   2,490  €  5,250  ║
+║  2,000    4%   15%     76  €   13,680   €   4,980  €  8,700  ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  CROSS-VALIDATION (5 folds on training set)                  ║
 ║  ─────────────────────────────────────────────────────────  ║

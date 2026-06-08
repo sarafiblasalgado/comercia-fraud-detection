@@ -201,6 +201,9 @@ if MERCHANT_SCORES.exists():
 else:
     print('   Merchant stacking: merchant_nn_scores.csv not found — skipping')
 
+# Save test FUC_NORM for merchant-level recall (before DROP_COLS removes it)
+test_fuc_norm = test_df['FUC_NORM'].values.copy()
+
 del train_df, val_df, test_df, df
 
 # ─────────────────────── STEP 3: DIVISA FREQUENCY GROUPING ──
@@ -511,7 +514,7 @@ def _quick(y_true, y_prob, thr):
     prec = precision_score(y_true, yp, zero_division=0)
     _f1  = f1_score(y_true, yp, zero_division=0)
     _f2  = fb_score(y_true, y_prob, thr, beta=2.0)
-    nb   = tp * 180.0 - (tp + fp) * 15.0   # net benefit: €180/fraud caught, €15/alert
+    nb   = tp * 180.0 - (tp + fp) * 2.49   # net benefit: €180/fraud caught, €2.49/alert (Comercia confirmed)
     return dict(tp=int(tp), fp=int(fp), fn=int(fn), tn=int(tn),
                 rec=rec, prec=prec, f1=_f1, f2=_f2, nb=nb)
 
@@ -859,15 +862,45 @@ plt.savefig(OUT_CHARTS / 'topk_ranking.png', dpi=150, bbox_inches='tight', facec
 plt.close()
 print('   ✓ topk_ranking.png saved')
 
+# ─────────────────────── MERCHANT-LEVEL RECALL ───────────────
+# If the model flags even ONE fraudulent transaction at a merchant,
+# Comercia reviews and potentially blocks that merchant — neutralising
+# all remaining fraud there. Merchant-level recall is therefore the
+# most relevant business metric for the Comercia use case.
+_merch_df = pd.DataFrame({
+    'fuc':     test_fuc_norm,
+    'fraud':   y_test.values,
+    'flagged': (test_probs >= OPTIMAL_THRESHOLD).astype(int),
+})
+_merch_df['tp_flag'] = (_merch_df['fraud'] == 1) & (_merch_df['flagged'] == 1)
+
+# A merchant is "fraudulent" if it has ≥1 confirmed fraud in the test set
+# A merchant is "detected" if the model flagged ≥1 of its fraud transactions
+_fraud_merch    = _merch_df[_merch_df['fraud']   == 1]['fuc'].unique()
+_detected_merch = _merch_df[_merch_df['tp_flag']      ]['fuc'].unique()
+n_fraud_merchants    = len(_fraud_merch)
+n_detected_merchants = len(_detected_merch)
+merchant_recall      = n_detected_merchants / max(n_fraud_merchants, 1)
+
+print(f'\n  Merchant-level recall: {n_detected_merchants}/{n_fraud_merchants} '
+      f'fraudulent merchants detected ({merchant_recall*100:.1f}%)')
+print(f'  → If Comercia reviews any merchant with ≥1 flagged fraud, '
+      f'this is the effective business recall.')
+del _merch_df, _fraud_merch, _detected_merch
+
 # ─────────────────────── BUSINESS IMPACT SUMMARY ─────────────
 tp = test_results['tp']
 fp = test_results['fp']
 fn = test_results['fn']
 total_test = len(y_test)
 
-# Estimate average fraud amount from test set
-avg_fraud_amt = 180.0  # EUR — use known approximate from dataset context
-analyst_cost  = 15.0   # EUR per reviewed alert
+# Daily alert volume (test period spans ~33 days: Feb 26 → Mar 31)
+test_days       = 33
+alerts_per_day  = (tp + fp) / test_days
+fraud_per_day   = tp / test_days
+
+avg_fraud_amt = 180.0  # EUR — average fraud transaction value
+analyst_cost  = 2.49   # EUR per reviewed alert — confirmed by Comercia (Jun 2026)
 
 fraud_caught_value   = tp  * avg_fraud_amt
 missed_fraud_value   = fn  * avg_fraud_amt
@@ -886,7 +919,8 @@ summary = f"""
 ╠══════════════════════════════════════════════════════════════╣
 ║  DETECTION PERFORMANCE                                       ║
 ║  ─────────────────────────────────────────────────────────  ║
-║  Recall (fraud cases caught):  {test_results['recall']*100:>5.1f}%                  ║
+║  Transaction recall:           {test_results['recall']*100:>5.1f}%                  ║
+║  MERCHANT-LEVEL RECALL:        {merchant_recall*100:>5.1f}%  ← headline metric     ║
 ║  Precision (alert accuracy):   {test_results['precision']*100:>5.1f}%                  ║
 ║  F2 Score:                     {test_results['f2']:>6.4f}                 ║
 ║  AUC-PR:                       {test_results['auc_pr']:>6.4f}                 ║
@@ -894,8 +928,14 @@ summary = f"""
 ║  Fraud cases missed (FN):      {fn:>8,}                      ║
 ║  False alarms raised (FP):     {fp:>8,}                      ║
 ║  False alarms / 1,000 txns:    {fp_per_1000:>8.2f}                      ║
+║  Fraudulent merchants detected:{n_detected_merchants:>5,} / {n_fraud_merchants:<5,}                ║
 ╠══════════════════════════════════════════════════════════════╣
-║  FINANCIAL IMPACT ESTIMATE (avg fraud txn ≈ €{avg_fraud_amt:.0f})         ║
+║  OPERATIONAL VOLUME                                          ║
+║  ─────────────────────────────────────────────────────────  ║
+║  Alerts per day (test period): {alerts_per_day:>8.0f}                      ║
+║  Fraud catches per day:        {fraud_per_day:>8.1f}                      ║
+╠══════════════════════════════════════════════════════════════╣
+║  FINANCIAL IMPACT (avg fraud ≈ €{avg_fraud_amt:.0f}  |  €{analyst_cost:.2f}/alert)    ║
 ║  ─────────────────────────────────────────────────────────  ║
 ║  Estimated fraud value caught:  €{fraud_caught_value:>10,.0f}            ║
 ║  Estimated missed fraud cost:   €{missed_fraud_value:>10,.0f}            ║

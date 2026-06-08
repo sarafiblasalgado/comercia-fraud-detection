@@ -218,7 +218,8 @@ deny_p["_sum"]   = deny_p.groupby("PAN")["IMPORTE_EURO"].cumsum()
 deny_p["_first"] = (deny_p.groupby(["PAN", "FUC_NORM"]).cumcount() == 0).astype("int8")
 deny_p["_uniq"]  = deny_p.groupby("PAN")["_first"].cumsum()
 deny_p = deny_p.drop_duplicates(["PAN", "FECHA_DT"], keep="last")[
-    ["PAN", "FECHA_DT", "_cnt", "_sum", "_uniq"]]
+    ["PAN", "FECHA_DT", "_cnt", "_sum", "_uniq"]].copy()
+deny_p["_deny_dt"] = deny_p["FECHA_DT"]   # preserve denial date for recency feature
 
 ops_p = ops[["PAN", "FECHA_DT"]].copy()
 ops_p["_oi"] = np.arange(len(ops), dtype=np.int64)
@@ -239,6 +240,13 @@ ops["pan_has_denial"]            = (pan_j["_cnt"].fillna(0) > 0).astype("int8")
 ops["pan_denial_count"]          = pan_j["_cnt"].fillna(0).astype("int32")
 ops["pan_denial_amt_mean"]       = (pan_j["_sum"] / pan_j["_cnt"]).fillna(0).astype("float32")
 ops["pan_denial_unique_merch"]   = pan_j["_uniq"].fillna(0).astype("int32")
+
+# Days since last denial — how recent was the most recent denial for this card?
+# Low value = denial very recent → high fraud risk.
+# Cards with no prior denial get sentinel 999 (no denial history).
+ops["pan_days_since_last_denial"] = (
+    ops["FECHA_DT"] - pd.to_datetime(pan_j["_deny_dt"])
+).dt.days.fillna(999).astype("float32")
 
 # ── Time-windowed denial features (7d and 30d) ────────────────────────────────
 # A card denied 3 times last week is a much stronger signal than one denied
@@ -471,6 +479,13 @@ df.reset_index(drop=True, inplace=True)
 
 # Total prior transactions on this card (same cumcount trick as above)
 df["pan_tx_count_hist"] = df.groupby("PAN").cumcount()
+
+# Days since this card's last transaction — dormant cards suddenly reactivated
+# are a strong fraud signal (high value). Rapid successive use is also suspicious
+# (low value). First transaction per card gets sentinel 999.
+_prev_date = df.groupby("PAN")["FECHA_DT"].shift(1)
+df["pan_days_since_last_tx"] = (df["FECHA_DT"] - _prev_date).dt.days.fillna(999).astype("float32")
+del _prev_date
 
 # Convert all dates to nanoseconds (int64) once — much faster for comparisons
 ts_ns = df["FECHA_DT"].values.astype(np.int64)
@@ -706,6 +721,7 @@ IF_FEATURES = [
     "merchant_fraud_rate_hist", "merchant_mit_ratio_hist", "merchant_moto_ratio_hist",
     "merchant_amount_cv_hist", "amount_zscore",
     "merchant_denial_count", "merchant_denial_amt_mean", "merchant_denial_amt_max",
+    "pan_days_since_last_tx", "pan_days_since_last_denial",
 ]
 
 # Fit IsolationForest on training rows only (first 70% by chronological order).
@@ -823,9 +839,13 @@ FEATURE_COLS = [
     "pan_denial_count",          # total lifetime denials for this card
     "pan_denial_amt_mean",       # average denied amount for this card
     "pan_denial_unique_merch",   # distinct merchants that denied this card
-    "pan_denial_count_7d",       # denials on this card in the last 7 days ← acceleration signal
-    "pan_denial_count_30d",      # denials on this card in the last 30 days
-    "merchant_denial_count_30d", # denials at this merchant in the last 30 days
+    "pan_denial_count_7d",        # denials on this card in the last 7 days ← acceleration signal
+    "pan_denial_count_30d",       # denials on this card in the last 30 days
+    "merchant_denial_count_30d",  # denials at this merchant in the last 30 days
+
+    # ── Card recency features (leakage-safe) ──────────────────────────────────
+    "pan_days_since_last_tx",      # days since card's last approved transaction (999 if first)
+    "pan_days_since_last_denial",  # days since card's last denial (999 if no prior denial)
 ]
 
 # Select only the columns listed above (in the order listed above)

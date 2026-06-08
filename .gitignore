@@ -8,6 +8,7 @@ data/
 # Large generated feature matrices (4–5 GB each)
 outputs/features/merged_features_v2.csv
 outputs/features/merged_features_v3.csv
+outputs/features/merged_features_v2.parquet
 
 # Python
 __pycache__/

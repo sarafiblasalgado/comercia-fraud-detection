@@ -94,7 +94,7 @@ def fb_score(y_true, y_prob, threshold, beta=2.0):
     b2 = beta ** 2
     return (1 + b2) * p * r / (b2 * p + r)
 
-def net_benefit(tp, fp, fraud_val=180.0, alert_cost=15.0):
+def net_benefit(tp, fp, fraud_val=180.0, alert_cost=2.49):  # €2.49 confirmed by Comercia
     return tp * fraud_val - (tp + fp) * alert_cost
 
 def evaluate(y_true, y_prob, threshold, label=""):
