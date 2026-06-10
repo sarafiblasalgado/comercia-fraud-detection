@@ -39,6 +39,7 @@ def _load_catboost():
 @lru_cache(maxsize=1)
 def _load_merchant_scores():
     df = pd.read_csv(FEATS_DIR / "merchant_nn_scores.csv")
+    df["FUC_NORM"] = df["FUC_NORM"].astype(str).str.zfill(9)
     return df.set_index("FUC_NORM")["merchant_nn_score"].to_dict()
 
 # ── Internal helpers ──────────────────────────────────────────────────────────

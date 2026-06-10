@@ -1,0 +1,983 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Fraud Intelligence Platform — Comercia</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    * { font-family: 'Inter', sans-serif; }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+
+    /* Sidebar nav */
+    .nav-btn { color: #94a3b8; transition: all 0.15s; }
+    .nav-btn:hover { background: rgba(255,255,255,0.06); color: #e2e8f0; }
+    .nav-btn.active { background: rgba(59,130,246,0.18); color: #93c5fd; }
+
+    /* Alert queue cards */
+    .alert-card { border-left: 3px solid transparent; transition: all 0.15s; cursor: pointer; }
+    .alert-card:hover { background: #f8fafc; border-left-color: #94a3b8; }
+    .alert-card.selected { background: #eff6ff; border-left-color: #3b82f6; }
+    .alert-card.analyzing { opacity: 0.7; pointer-events: none; }
+
+    /* Form toggles */
+    .toggle-input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .toggle-track { width: 34px; height: 18px; background: #cbd5e1; border-radius: 9px; transition: background 0.2s; position: relative; cursor: pointer; flex-shrink: 0; }
+    .toggle-track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; background: white; border-radius: 50%; transition: transform 0.2s; box-shadow: 0 1px 2px rgba(0,0,0,0.2); }
+    .toggle-input:checked + .toggle-track { background: #3b82f6; }
+    .toggle-input:checked + .toggle-track::after { transform: translateX(16px); }
+
+    /* Field inputs */
+    .field-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; margin-bottom: 3px; display: block; }
+    .field-input { width: 100%; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 9px; font-size: 13px; color: #1e293b; outline: none; transition: border-color 0.15s; }
+    .field-input:focus { border-color: #3b82f6; box-shadow: 0 0 0 2px rgba(59,130,246,0.1); }
+    .field-select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; padding-right: 24px; }
+
+    /* Buttons */
+    .btn-primary { background: #1d4ed8; color: white; font-weight: 600; font-size: 13px; padding: 8px 16px; border-radius: 7px; transition: background 0.15s; cursor: pointer; }
+    .btn-primary:hover { background: #1e40af; }
+    .btn-secondary { background: white; color: #374151; font-weight: 500; font-size: 13px; padding: 7px 14px; border-radius: 7px; border: 1px solid #e2e8f0; transition: all 0.15s; cursor: pointer; }
+    .btn-secondary:hover { border-color: #94a3b8; background: #f8fafc; }
+
+    /* Cards & badges */
+    .card { background: white; border: 1px solid #e2e8f0; border-radius: 10px; }
+    .badge { display: inline-flex; align-items: center; font-size: 10px; font-weight: 700; letter-spacing: 0.05em; padding: 2px 7px; border-radius: 20px; white-space: nowrap; }
+    .badge-red    { background: #fef2f2; color: #b91c1c; }
+    .badge-amber  { background: #fffbeb; color: #92400e; }
+    .badge-green  { background: #f0fdf4; color: #166534; }
+    .badge-blue   { background: #eff6ff; color: #1d4ed8; }
+    .badge-slate  { background: #f1f5f9; color: #475569; }
+
+    .stat-card { background: #f8fafc; border: 1px solid #f1f5f9; border-radius: 7px; padding: 10px 12px; }
+    .stat-label { font-size: 10px; color: #94a3b8; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 3px; }
+    .stat-value { font-size: 15px; font-weight: 700; color: #1e293b; }
+
+    .risk-number { font-family: 'JetBrains Mono', monospace; font-weight: 700; line-height: 1; }
+
+    .spinner { border: 2px solid #e2e8f0; border-top-color: #3b82f6; border-radius: 50%; animation: spin 0.7s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Action colors for briefing */
+    .action-block   { background: #fef2f2; color: #b91c1c; }
+    .action-invest  { background: #fffbeb; color: #92400e; }
+    .action-monitor { background: #f0fdf4; color: #166534; }
+
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 3px; }
+  </style>
+</head>
+<body class="bg-slate-50 min-h-screen flex" style="height:100vh; overflow:hidden;">
+
+<!-- ══════════════════════ SIDEBAR ══════════════════════ -->
+<aside class="w-52 bg-slate-900 flex flex-col shrink-0" style="height:100vh; overflow:hidden;">
+  <div class="px-4 py-5 border-b border-slate-800">
+    <div class="flex items-center gap-2.5">
+      <div class="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center shrink-0">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+      </div>
+      <div>
+        <div class="text-white text-sm font-semibold leading-tight">Comercia</div>
+        <div class="text-slate-400 text-xs">Fraud Intelligence</div>
+      </div>
+    </div>
+  </div>
+
+  <nav class="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
+    <div class="text-slate-600 text-xs font-semibold uppercase tracking-wider px-3 py-2">Analysis</div>
+
+    <button onclick="showView('transaction')" id="nav-transaction" class="nav-btn active w-full text-left px-3 py-2.5 rounded-lg text-sm flex items-center gap-3">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+      <span>Transaction</span>
+    </button>
+
+    <button onclick="showView('merchant')" id="nav-merchant" class="nav-btn w-full text-left px-3 py-2.5 rounded-lg text-sm flex items-center gap-3">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+      <span>Merchant Lookup</span>
+    </button>
+
+    <button onclick="showView('briefing')" id="nav-briefing" class="nav-btn w-full text-left px-3 py-2.5 rounded-lg text-sm flex items-center gap-3">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+      <span>Daily Briefing</span>
+    </button>
+  </nav>
+
+  <div class="px-4 py-4 border-t border-slate-800">
+    <div class="text-slate-500 text-xs font-medium">CatBoost Ensemble · v2.1</div>
+    <div class="text-slate-600 text-xs mt-0.5 mono">τ = 0.86%</div>
+    <div class="mt-2 flex items-center gap-1.5">
+      <div class="w-1.5 h-1.5 bg-emerald-500 rounded-full"></div>
+      <span class="text-slate-500 text-xs">Models ready</span>
+    </div>
+  </div>
+</aside>
+
+<!-- ══════════════════════ MAIN ══════════════════════ -->
+<div class="flex-1 flex flex-col" style="height:100vh; overflow:hidden;">
+
+  <!-- Top bar -->
+  <header class="bg-white border-b border-slate-200 px-7 py-3.5 flex items-center justify-between shrink-0">
+    <div>
+      <h1 id="page-title" class="text-sm font-semibold text-slate-900">Transaction Analysis</h1>
+      <p id="page-desc" class="text-xs text-slate-400 mt-0.5">Click a transaction to run scoring and SHAP analysis</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <div id="global-spinner" class="spinner hidden" style="width:16px;height:16px;"></div>
+      <div id="status-badge" class="badge badge-slate">Ready</div>
+    </div>
+  </header>
+
+  <!-- Content -->
+  <div class="flex-1 overflow-hidden">
+
+    <!-- ═══ VIEW: TRANSACTION ═══ -->
+    <div id="view-transaction" class="flex h-full">
+
+      <!-- Left: Alert queue -->
+      <div class="w-72 shrink-0 border-r border-slate-200 bg-white flex flex-col overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+          <span class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Alert Queue</span>
+          <span class="badge badge-amber">4 pending</span>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-3 space-y-2">
+          <!-- Alert cards injected by JS -->
+          <div id="alert-cards"></div>
+
+          <!-- Manual entry accordion -->
+          <div class="mt-3 border-t border-slate-100 pt-3">
+            <button onclick="toggleManual()" class="w-full flex items-center gap-2 text-xs text-slate-400 hover:text-slate-600 py-1.5 px-2 rounded transition-colors" id="manual-toggle">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="manual-chevron"><polyline points="9 18 15 12 9 6"/></svg>
+              Custom transaction
+            </button>
+            <div id="manual-form" class="hidden mt-3 space-y-2.5 px-1">
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <label class="field-label">Amount (€)</label>
+                  <input type="number" id="m_IMPORTE_EURO" class="field-input mono" placeholder="250.00" step="0.01">
+                </div>
+                <div>
+                  <label class="field-label">Hour (0–23)</label>
+                  <input type="number" id="m_tx_hour" class="field-input mono" placeholder="14" min="0" max="23">
+                </div>
+              </div>
+              <div>
+                <label class="field-label">Card brand</label>
+                <select id="m_MARCA_TARJETA" class="field-input field-select">
+                  <option value="">— select —</option>
+                  <option value="VISA">VISA</option>
+                  <option value="MASTERCARD">MASTERCARD</option>
+                  <option value="AMEX">AMEX</option>
+                  <option value="MAESTRO">MAESTRO</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label">Issuer country</label>
+                <input type="text" id="m_PAIS_EMISOR" class="field-input" placeholder="España">
+              </div>
+              <div>
+                <label class="field-label">Sector</label>
+                <input type="text" id="m_SECTOR" class="field-input" placeholder="Hoteles">
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <label class="field-label">Denial count</label>
+                  <input type="number" id="m_pan_denial_count" class="field-input mono" placeholder="0" min="0">
+                </div>
+                <div>
+                  <label class="field-label">TX count (7d)</label>
+                  <input type="number" id="m_pan_tx_count_7d" class="field-input mono" placeholder="4" min="0">
+                </div>
+              </div>
+              <div class="flex flex-wrap gap-x-4 gap-y-2">
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" id="m_is_foreign_issuer" class="toggle-input">
+                  <div class="toggle-track"></div>
+                  <span class="text-xs text-slate-600">Foreign</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" id="m_is_non_eea_issuer" class="toggle-input">
+                  <div class="toggle-track"></div>
+                  <span class="text-xs text-slate-600">Non-EEA</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" id="m_is_mit" class="toggle-input">
+                  <div class="toggle-track"></div>
+                  <span class="text-xs text-slate-600">MIT</span>
+                </label>
+              </div>
+              <div>
+                <label class="field-label">Merchant ID (optional)</label>
+                <input type="text" id="m_merchant_id" class="field-input mono" placeholder="001251545">
+              </div>
+              <button onclick="analyzeCustom()" class="btn-primary w-full">Analyze →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Analysis panel -->
+      <div class="flex-1 overflow-y-auto p-6">
+
+        <!-- Empty state -->
+        <div id="tx-empty" class="flex flex-col items-center justify-center h-full text-center pb-16">
+          <div class="w-16 h-16 bg-slate-100 rounded-2xl flex items-center justify-center mb-4">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+          </div>
+          <div class="text-slate-500 font-medium">Select a transaction to analyze</div>
+          <div class="text-slate-400 text-sm mt-1.5 max-w-xs">Click any alert in the queue to run fraud scoring and SHAP feature attribution</div>
+        </div>
+
+        <!-- Loading state -->
+        <div id="tx-loading" class="hidden flex flex-col items-center justify-center h-full text-center pb-16">
+          <div class="spinner mb-5" style="width:28px;height:28px;"></div>
+          <div class="text-slate-600 font-medium">Scoring transaction…</div>
+          <div class="text-slate-400 text-xs mt-1.5">First request loads models (~5s). Subsequent calls are instant.</div>
+        </div>
+
+        <!-- Analysis result -->
+        <div id="tx-analysis" class="hidden space-y-4 max-w-3xl">
+
+          <!-- Transaction header -->
+          <div class="flex items-start justify-between">
+            <div>
+              <div id="res-txid" class="mono text-xs text-slate-400"></div>
+              <div id="res-summary" class="text-xl font-bold text-slate-900 mt-0.5"></div>
+              <div id="res-meta" class="text-sm text-slate-500 mt-0.5"></div>
+            </div>
+            <div id="res-risk-badge" class="badge text-sm px-3 py-1.5 mt-1"></div>
+          </div>
+
+          <!-- Score + Merchant cards -->
+          <div class="grid grid-cols-2 gap-4">
+
+            <!-- Fraud score -->
+            <div class="card p-5">
+              <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Fraud Score</div>
+              <div id="res-prob" class="risk-number text-5xl text-slate-900">—</div>
+              <div class="grid grid-cols-2 gap-2 mt-4">
+                <div class="stat-card">
+                  <div class="stat-label">Raw score</div>
+                  <div id="res-raw" class="stat-value mono text-sm">—</div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-label">vs threshold</div>
+                  <div id="res-mult" class="stat-value mono text-sm">—</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Merchant risk -->
+            <div class="card p-5" id="merchant-card">
+              <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Merchant</div>
+              <div id="res-merchant-id" class="mono text-sm font-bold text-slate-600">—</div>
+              <div id="res-merchant-score" class="risk-number text-4xl mt-1 text-slate-900">—</div>
+              <div class="grid grid-cols-2 gap-2 mt-4">
+                <div class="stat-card">
+                  <div class="stat-label">Percentile</div>
+                  <div id="res-merchant-pct" class="stat-value mono text-sm">—</div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-label">Status</div>
+                  <div id="res-merchant-status" class="stat-value text-sm">—</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- SHAP chart -->
+          <div class="card p-5">
+            <div class="flex items-center justify-between mb-4">
+              <div>
+                <div class="text-sm font-semibold text-slate-700">Feature Contributions (SHAP)</div>
+                <div class="text-xs text-slate-400 mt-0.5">Top drivers of this fraud score</div>
+              </div>
+              <div class="flex items-center gap-4 text-xs text-slate-400">
+                <div class="flex items-center gap-1.5"><div class="w-2.5 h-2.5 rounded-sm bg-red-500"></div>↑ Fraud risk</div>
+                <div class="flex items-center gap-1.5"><div class="w-2.5 h-2.5 rounded-sm bg-teal-500"></div>↓ Fraud risk</div>
+              </div>
+            </div>
+            <div style="height:260px; position:relative;"><canvas id="shap-chart"></canvas></div>
+            <div id="shap-interpretation" class="mt-3 p-3 bg-slate-50 rounded-lg text-xs text-slate-600 leading-relaxed"></div>
+          </div>
+
+          <!-- Factor table -->
+          <div class="card overflow-hidden">
+            <table class="w-full text-sm">
+              <thead>
+                <tr class="bg-slate-50 border-b border-slate-100">
+                  <th class="text-left px-5 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">Feature</th>
+                  <th class="text-left px-4 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">Value</th>
+                  <th class="text-right px-4 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">SHAP</th>
+                  <th class="px-5 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">Impact</th>
+                </tr>
+              </thead>
+              <tbody id="shap-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ VIEW: MERCHANT ═══ -->
+    <div id="view-merchant" class="hidden h-full overflow-y-auto p-7">
+      <div class="max-w-md mx-auto space-y-4">
+        <div class="card p-5">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Merchant Lookup</div>
+          <div class="flex gap-2">
+            <input type="text" id="merchant-input" class="field-input mono flex-1" placeholder="372342" maxlength="20">
+            <button onclick="runMerchant()" class="btn-primary">Look up</button>
+          </div>
+          <div class="mt-2.5 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+            <span class="text-slate-400">Try:</span>
+            <button onclick="setMerchant('14420343')" class="text-red-500 hover:underline font-medium">14420343 ● HR</button>
+            <button onclick="setMerchant('372342')" class="text-blue-600 hover:underline">372342</button>
+            <button onclick="setMerchant('1097062')" class="text-blue-600 hover:underline">1097062</button>
+            <button onclick="setMerchant('1251545')" class="text-blue-600 hover:underline">1251545</button>
+          </div>
+        </div>
+
+        <div id="merchant-result" class="hidden space-y-3">
+          <div class="card p-5">
+            <div class="flex items-start justify-between mb-4">
+              <div>
+                <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider mb-1">Merchant ID</div>
+                <div id="m-id" class="mono text-xl font-bold text-slate-800">—</div>
+              </div>
+              <div id="m-badge" class="badge badge-slate mt-1">—</div>
+            </div>
+            <div class="grid grid-cols-3 gap-3">
+              <div class="stat-card col-span-2">
+                <div class="stat-label">NN risk score</div>
+                <div id="m-score" class="risk-number text-4xl mt-0.5">—</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-label">Percentile</div>
+                <div id="m-pct" class="stat-value mono text-lg mt-0.5">—</div>
+              </div>
+            </div>
+            <div class="mt-4">
+              <div class="flex justify-between text-xs text-slate-400 mb-1.5">
+                <span class="mono">0%</span>
+                <span class="text-amber-500 font-medium">threshold 87.5%</span>
+                <span class="mono">100%</span>
+              </div>
+              <div class="relative h-2 bg-slate-100 rounded-full overflow-visible">
+                <div id="m-bar" class="h-full rounded-full transition-all duration-500 bg-emerald-500" style="width:0%"></div>
+                <div class="absolute top-0 bottom-0 w-0.5 bg-amber-400 rounded" style="left:87.5%"></div>
+              </div>
+            </div>
+          </div>
+          <div id="m-note" class="hidden card p-4 bg-amber-50 border-amber-100">
+            <p id="m-note-text" class="text-sm text-amber-700"></p>
+          </div>
+        </div>
+
+        <div id="merchant-empty" class="text-center py-16">
+          <div class="text-slate-400 text-sm">Enter a merchant ID above to retrieve its neural-network risk profile</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ VIEW: BRIEFING ═══ -->
+    <div id="view-briefing" class="hidden h-full overflow-y-auto p-7">
+      <div class="max-w-4xl mx-auto space-y-4">
+        <div class="card p-5">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Alert Payload (JSON)</div>
+          <p class="text-xs text-slate-400 mb-3">Array of flagged alerts — each needs <code class="bg-slate-100 px-1 rounded mono">fuc_norm</code>, <code class="bg-slate-100 px-1 rounded mono">fraud_probability</code>, and optionally <code class="bg-slate-100 px-1 rounded mono">amount</code>.</p>
+          <textarea id="briefing-input" rows="7" class="w-full field-input mono text-xs leading-relaxed resize-none" placeholder='[{"fuc_norm": "14420343", "fraud_probability": 0.0241, "amount": 890.0}, ...]'></textarea>
+          <div class="flex gap-2 mt-3">
+            <button onclick="runBriefing()" class="btn-primary">Generate Briefing</button>
+            <button onclick="loadBriefingExample()" class="btn-secondary">Load example</button>
+          </div>
+        </div>
+
+        <div id="briefing-result" class="hidden space-y-3">
+          <div class="card p-4 flex items-center justify-between">
+            <div id="briefing-summary" class="text-sm text-slate-700 font-medium"></div>
+            <div id="briefing-counts" class="flex gap-2"></div>
+          </div>
+          <div class="card overflow-hidden">
+            <table class="w-full text-sm">
+              <thead>
+                <tr class="bg-slate-50 border-b border-slate-100">
+                  <th class="text-left px-5 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">Merchant</th>
+                  <th class="text-center px-4 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">Alerts</th>
+                  <th class="text-right px-4 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">Avg Prob</th>
+                  <th class="text-right px-4 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">Max Prob</th>
+                  <th class="text-right px-4 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Amt</th>
+                  <th class="text-center px-4 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">Merch Score</th>
+                  <th class="text-center px-5 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider">Action</th>
+                </tr>
+              </thead>
+              <tbody id="briefing-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="briefing-empty" class="text-center py-16">
+          <div class="text-slate-400 text-sm">Load the example or paste your alert payload and click Generate Briefing</div>
+        </div>
+      </div>
+    </div>
+
+  </div><!-- end content -->
+</div><!-- end main -->
+
+<script>
+// ══════════════════════════════════════════════════
+// Data
+// ══════════════════════════════════════════════════
+
+const THRESHOLD = 0.00858;
+
+const STAGED_ALERTS = [
+  {
+    id: "TXN-20240604-0041",
+    amount: "€250.00",
+    brand: "MASTERCARD",
+    time: "02:14",
+    sector: "Hoteles",
+    location: "MADRID",
+    tags: [
+      {label:"Non-EEA card", cls:"badge-red"},
+      {label:"3 denials", cls:"badge-red"},
+      {label:"Night", cls:"badge-amber"},
+      {label:"MIT", cls:"badge-amber"},
+    ],
+    merchant_id: "14420343",
+    features: {
+      IMPORTE_EURO:250.0, amount_eur_abs:250.0, tx_hour:2, tx_day_of_week:1,
+      is_mit:1, is_moto:0, is_round_amount:1, is_negative_amount:0, has_fx_discrepancy:0,
+      MARCA_TARJETA:"MASTERCARD", is_debit:0, DIVISA:"EUR", PAIS_EMISOR:"Rusia",
+      is_foreign_issuer:1, is_non_eea_issuer:1, is_non_euro:0,
+      pan_tx_count_hist:12, pan_tx_count_1d:3, pan_tx_count_7d:5, pan_tx_count_30d:10,
+      pan_days_since_last_tx:1, pan_has_denial:1, pan_denial_count:3,
+      pan_denial_count_7d:2, pan_denial_count_30d:3, pan_days_since_last_denial:2,
+      SECTOR:"Hoteles", SEGMENTO:"Hoteles", LOCALIDAD:"MADRID",
+    },
+  },
+  {
+    id: "TXN-20240604-0042",
+    amount: "€1,200.00",
+    brand: "VISA",
+    time: "23:47",
+    sector: "Joyerías",
+    location: "BARCELONA",
+    tags: [
+      {label:"High value", cls:"badge-amber"},
+      {label:"MOTO", cls:"badge-amber"},
+      {label:"Foreign EEA", cls:"badge-amber"},
+      {label:"Night", cls:"badge-amber"},
+    ],
+    merchant_id: "34805432",
+    features: {
+      IMPORTE_EURO:1200.0, amount_eur_abs:1200.0, tx_hour:23, tx_day_of_week:5,
+      is_mit:0, is_moto:1, is_round_amount:1, is_negative_amount:0, has_fx_discrepancy:0,
+      MARCA_TARJETA:"VISA", is_debit:0, DIVISA:"EUR", PAIS_EMISOR:"Alemania",
+      is_foreign_issuer:1, is_non_eea_issuer:0, is_non_euro:0,
+      pan_tx_count_hist:8, pan_tx_count_1d:2, pan_tx_count_7d:3, pan_tx_count_30d:5,
+      pan_days_since_last_tx:0, pan_has_denial:1, pan_denial_count:1,
+      pan_denial_count_7d:1, pan_denial_count_30d:1, pan_days_since_last_denial:5,
+      SECTOR:"Joyerías", SEGMENTO:"Lujo", LOCALIDAD:"BARCELONA",
+    },
+  },
+  {
+    id: "TXN-20240604-0043",
+    amount: "€89.00",
+    brand: "MASTERCARD",
+    time: "20:30",
+    sector: "Restaurantes",
+    location: "VALENCIA",
+    tags: [
+      {label:"Foreign EEA", cls:"badge-amber"},
+      {label:"Evening", cls:"badge-slate"},
+    ],
+    merchant_id: "1097062",
+    features: {
+      IMPORTE_EURO:89.0, amount_eur_abs:89.0, tx_hour:20, tx_day_of_week:3,
+      is_mit:0, is_moto:0, is_round_amount:0, is_negative_amount:0, has_fx_discrepancy:0,
+      MARCA_TARJETA:"MASTERCARD", is_debit:0, DIVISA:"EUR", PAIS_EMISOR:"Francia",
+      is_foreign_issuer:1, is_non_eea_issuer:0, is_non_euro:0,
+      pan_tx_count_hist:42, pan_tx_count_1d:1, pan_tx_count_7d:3, pan_tx_count_30d:12,
+      pan_days_since_last_tx:2, pan_has_denial:0, pan_denial_count:0,
+      pan_denial_count_7d:0, pan_denial_count_30d:0, pan_days_since_last_denial:999,
+      SECTOR:"Restaurantes", SEGMENTO:"Hostelería", LOCALIDAD:"VALENCIA",
+    },
+  },
+  {
+    id: "TXN-20240604-0044",
+    amount: "€28.50",
+    brand: "VISA",
+    time: "10:22",
+    sector: "Supermercados",
+    location: "BARCELONA",
+    tags: [
+      {label:"Debit · Local", cls:"badge-green"},
+    ],
+    merchant_id: "1251545",
+    features: {
+      IMPORTE_EURO:28.5, amount_eur_abs:28.5, tx_hour:10, tx_day_of_week:2,
+      is_mit:0, is_moto:0, is_round_amount:0, is_negative_amount:0, has_fx_discrepancy:0,
+      MARCA_TARJETA:"VISA", is_debit:1, DIVISA:"EUR", PAIS_EMISOR:"España",
+      is_foreign_issuer:0, is_non_eea_issuer:0, is_non_euro:0,
+      pan_tx_count_hist:245, pan_tx_count_1d:1, pan_tx_count_7d:4, pan_tx_count_30d:18,
+      pan_days_since_last_tx:3, pan_has_denial:0, pan_denial_count:0,
+      pan_denial_count_7d:0, pan_denial_count_30d:0, pan_days_since_last_denial:999,
+      SECTOR:"Supermercados", SEGMENTO:"Alimentación", LOCALIDAD:"BARCELONA",
+    },
+  },
+];
+
+const BRIEFING_EXAMPLE = [
+  {"fuc_norm":"14420343","fraud_probability":0.0241,"amount":890.00,"transaction_id":"TXN-0041"},
+  {"fuc_norm":"14420343","fraud_probability":0.0187,"amount":2340.00,"transaction_id":"TXN-0042"},
+  {"fuc_norm":"34805432","fraud_probability":0.0124,"amount":520.00,"transaction_id":"TXN-0043"},
+  {"fuc_norm":"34805432","fraud_probability":0.0089,"amount":340.00,"transaction_id":"TXN-0044"},
+  {"fuc_norm":"1097062", "fraud_probability":0.0094,"amount":678.00,"transaction_id":"TXN-0045"},
+  {"fuc_norm":"1251545", "fraud_probability":0.0073,"amount":123.00,"transaction_id":"TXN-0046"},
+  {"fuc_norm":"372342",  "fraud_probability":0.0081,"amount":210.00,"transaction_id":"TXN-0047"},
+];
+
+let shapChart = null;
+let selectedAlertIdx = null;
+
+// ══════════════════════════════════════════════════
+// Init
+// ══════════════════════════════════════════════════
+
+function init() {
+  const container = document.getElementById('alert-cards');
+  container.innerHTML = STAGED_ALERTS.map((a, i) => `
+    <div id="alert-card-${i}" class="alert-card card p-3.5" onclick="selectAlert(${i})">
+      <div class="flex items-start justify-between mb-2">
+        <div>
+          <div class="mono text-xs text-slate-400">${a.id}</div>
+          <div class="text-base font-bold text-slate-900 mt-0.5">${a.amount}</div>
+          <div class="text-xs text-slate-500">${a.brand} · ${a.time}</div>
+        </div>
+        <div class="text-right shrink-0 ml-2">
+          <div class="text-xs text-slate-500 font-medium">${a.sector}</div>
+          <div class="text-xs text-slate-400">${a.location}</div>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-1">
+        ${a.tags.map(t => `<span class="badge ${t.cls}">${t.label}</span>`).join('')}
+      </div>
+    </div>
+  `).join('');
+}
+
+// ══════════════════════════════════════════════════
+// Navigation
+// ══════════════════════════════════════════════════
+
+const VIEWS = {
+  transaction: { title:'Transaction Analysis', desc:'Click a transaction to run scoring and SHAP analysis' },
+  merchant:    { title:'Merchant Lookup',       desc:'Retrieve the neural-network risk score for any merchant ID' },
+  briefing:    { title:'Daily Briefing',         desc:'Summarise flagged alerts grouped by merchant with recommended actions' },
+};
+
+function showView(name) {
+  Object.keys(VIEWS).forEach(v => {
+    document.getElementById('view-' + v).classList.toggle('hidden', v !== name);
+    document.getElementById('nav-' + v).classList.toggle('active', v === name);
+  });
+  document.getElementById('page-title').textContent = VIEWS[name].title;
+  document.getElementById('page-desc').textContent  = VIEWS[name].desc;
+}
+
+// ══════════════════════════════════════════════════
+// Alert selection & analysis
+// ══════════════════════════════════════════════════
+
+async function selectAlert(idx) {
+  // Deselect previous
+  if (selectedAlertIdx !== null) {
+    document.getElementById('alert-card-' + selectedAlertIdx).classList.remove('selected');
+  }
+  selectedAlertIdx = idx;
+  const card = document.getElementById('alert-card-' + idx);
+  card.classList.add('selected');
+
+  const alert = STAGED_ALERTS[idx];
+  showLoading();
+  setStatus('Scoring…', 'blue');
+
+  try {
+    const [explainRes, merchantRes] = await Promise.all([
+      fetch('/api/explain', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({features: alert.features}),
+      }),
+      fetch('/api/merchant/' + encodeURIComponent(alert.merchant_id)),
+    ]);
+
+    if (!explainRes.ok) throw new Error(await explainRes.text());
+    const explain  = await explainRes.json();
+    const merchant = merchantRes.ok ? await merchantRes.json() : null;
+
+    renderAnalysis(alert, explain, merchant, alert.features);
+    setStatus('Ready', 'slate');
+  } catch(e) {
+    setStatus('Error', 'red');
+    alert('Error: ' + e.message);
+  }
+}
+
+async function analyzeCustom() {
+  const features = {
+    IMPORTE_EURO:        parseFloat(document.getElementById('m_IMPORTE_EURO').value) || 0,
+    tx_hour:             parseInt(document.getElementById('m_tx_hour').value) || 12,
+    MARCA_TARJETA:       document.getElementById('m_MARCA_TARJETA').value || 'Unknown',
+    PAIS_EMISOR:         document.getElementById('m_PAIS_EMISOR').value.trim() || 'Unknown',
+    SECTOR:              document.getElementById('m_SECTOR').value.trim() || 'Unknown',
+    pan_denial_count:    parseInt(document.getElementById('m_pan_denial_count').value) || 0,
+    pan_tx_count_7d:     parseInt(document.getElementById('m_pan_tx_count_7d').value) || 0,
+    is_foreign_issuer:   document.getElementById('m_is_foreign_issuer').checked ? 1 : 0,
+    is_non_eea_issuer:   document.getElementById('m_is_non_eea_issuer').checked ? 1 : 0,
+    is_mit:              document.getElementById('m_is_mit').checked ? 1 : 0,
+    pan_has_denial:      (parseInt(document.getElementById('m_pan_denial_count').value) || 0) > 0 ? 1 : 0,
+  };
+
+  const merchantId = document.getElementById('m_merchant_id').value.trim();
+
+  if (selectedAlertIdx !== null) {
+    document.getElementById('alert-card-' + selectedAlertIdx).classList.remove('selected');
+    selectedAlertIdx = null;
+  }
+
+  showLoading();
+  setStatus('Scoring…', 'blue');
+
+  try {
+    const [explainRes, merchantRes] = await Promise.all([
+      fetch('/api/explain', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({features}),
+      }),
+      merchantId ? fetch('/api/merchant/' + encodeURIComponent(merchantId)) : Promise.resolve(null),
+    ]);
+
+    if (!explainRes.ok) throw new Error(await explainRes.text());
+    const explain  = await explainRes.json();
+    const merchant = merchantRes && merchantRes.ok ? await merchantRes.json() : null;
+
+    const fakeAlert = {
+      id: 'CUSTOM-' + Date.now(),
+      amount: '€' + (features.IMPORTE_EURO || 0).toFixed(2),
+      brand: features.MARCA_TARJETA,
+      time: String(features.tx_hour).padStart(2,'0') + ':00',
+      sector: features.SECTOR,
+      location: features.PAIS_EMISOR,
+    };
+
+    renderAnalysis(fakeAlert, explain, merchant, features);
+    setStatus('Ready', 'slate');
+  } catch(e) {
+    setStatus('Error', 'red');
+    console.error(e);
+    alert('Error: ' + e.message);
+  }
+}
+
+// ══════════════════════════════════════════════════
+// Render
+// ══════════════════════════════════════════════════
+
+function renderAnalysis(alert, explain, merchant, features) {
+  hideLoading();
+  document.getElementById('tx-analysis').classList.remove('hidden');
+
+  // Header
+  document.getElementById('res-txid').textContent    = alert.id;
+  document.getElementById('res-summary').textContent = alert.amount + ' · ' + alert.brand;
+  document.getElementById('res-meta').textContent    = alert.sector + ' · ' + alert.location + ' · ' + alert.time;
+
+  const prob = explain.fraud_probability;
+  const cls  = riskClass(prob);
+
+  document.getElementById('res-prob').textContent    = fmtPct(prob);
+  document.getElementById('res-prob').className      = `risk-number text-5xl text-${cls}-600`;
+
+  const badge = document.getElementById('res-risk-badge');
+  badge.textContent = explain.flag ? explain.confidence.toUpperCase() : 'LOW RISK';
+  badge.className   = `badge badge-${cls} text-sm px-3 py-1.5 mt-1`;
+
+  document.getElementById('res-raw').textContent = '—';
+
+  // Fetch raw_score from /api/score (explain doesn't expose it)
+  fetch('/api/score', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({features: features || {}}),
+  }).then(r => r.json()).then(s => {
+    document.getElementById('res-raw').textContent = s.raw_score?.toFixed(4) ?? '—';
+    const mult = prob / THRESHOLD;
+    document.getElementById('res-mult').textContent = mult >= 1
+      ? mult.toFixed(1) + '× above τ'
+      : ((1 - mult) * 100).toFixed(0) + '% below τ';
+    document.getElementById('res-mult').className = `stat-value mono text-sm ${mult >= 1 ? 'text-red-600' : 'text-emerald-600'}`;
+  }).catch(() => {});
+
+  // Merchant
+  if (merchant && merchant.risk_score !== null && merchant.risk_score !== undefined) {
+    const mc = merchant.is_high_risk ? 'red' : 'green';
+    document.getElementById('res-merchant-id').textContent    = merchant.merchant_id;
+    document.getElementById('res-merchant-score').textContent = (merchant.risk_score * 100).toFixed(1) + '%';
+    document.getElementById('res-merchant-score').className   = `risk-number text-4xl mt-1 text-${mc}-600`;
+    document.getElementById('res-merchant-pct').textContent   = 'P' + merchant.percentile.toFixed(0);
+    document.getElementById('res-merchant-status').innerHTML  = merchant.is_high_risk
+      ? '<span class="text-red-600 font-bold">HIGH RISK</span>'
+      : '<span class="text-emerald-600 font-bold">LOW RISK</span>';
+  } else {
+    document.getElementById('res-merchant-id').textContent    = merchant?.merchant_id ?? '—';
+    document.getElementById('res-merchant-score').textContent = 'N/A';
+    document.getElementById('res-merchant-score').className   = 'risk-number text-4xl mt-1 text-slate-400';
+    document.getElementById('res-merchant-pct').textContent   = '—';
+    document.getElementById('res-merchant-status').textContent= merchant?.note ? 'Not found' : '—';
+  }
+
+  // SHAP chart
+  const factors = explain.top_factors;
+  const labels  = factors.map(f => f.feature.length > 26 ? f.feature.slice(0,24) + '…' : f.feature);
+  const values  = factors.map(f => f.shap_contribution);
+  const colors  = values.map(v => v > 0 ? '#ef4444' : '#14b8a6');
+
+  if (shapChart) { shapChart.destroy(); shapChart = null; }
+  const ctx = document.getElementById('shap-chart').getContext('2d');
+  shapChart = new Chart(ctx, {
+    type: 'bar',
+    data: { labels, datasets: [{ data: values, backgroundColor: colors, borderRadius: 4, borderSkipped: false }] },
+    options: {
+      indexAxis: 'y',
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title:       ctx => factors[ctx[0].dataIndex].feature,
+            label:       ctx => ` SHAP: ${ctx.raw > 0 ? '+' : ''}${ctx.raw.toFixed(4)}`,
+            afterLabel:  ctx => `  Value: ${factors[ctx[0].dataIndex].value ?? '—'}`,
+          },
+          backgroundColor:'#1e293b',
+          titleFont:{ family:'JetBrains Mono', size:11 },
+          bodyFont: { family:'JetBrains Mono', size:11 },
+          padding: 10,
+        },
+      },
+      scales: {
+        x: {
+          grid: {
+            color:     ctx => ctx.tick.value === 0 ? '#94a3b8' : '#f1f5f9',
+            lineWidth: ctx => ctx.tick.value === 0 ? 1.5 : 1,
+          },
+          ticks: {
+            font: { family:'JetBrains Mono', size:10 },
+            color: '#64748b',
+            callback: v => (v > 0 ? '+' : '') + v.toFixed(3),
+          },
+        },
+        y: {
+          grid:  { display: false },
+          ticks: { font: { family:'Inter', size:11 }, color:'#374151' },
+        },
+      },
+    },
+  });
+
+  document.getElementById('shap-interpretation').textContent = explain.interpretation;
+
+  // Factor table
+  const tbody = document.getElementById('shap-table-body');
+  tbody.innerHTML = factors.map(f => `
+    <tr class="border-b border-slate-50 hover:bg-slate-50 transition-colors">
+      <td class="px-5 py-2.5 text-xs mono text-slate-700">${f.feature}</td>
+      <td class="px-4 py-2.5 text-xs mono text-slate-600">${f.value ?? '—'}</td>
+      <td class="px-4 py-2.5 text-xs mono font-semibold text-right ${f.shap_contribution > 0 ? 'text-red-600' : 'text-teal-600'}">
+        ${f.shap_contribution > 0 ? '+' : ''}${f.shap_contribution.toFixed(4)}
+      </td>
+      <td class="px-5 py-2.5">
+        <span class="badge ${f.shap_contribution > 0 ? 'badge-red' : 'badge-green'}">
+          ${f.shap_contribution > 0 ? '↑ risk' : '↓ risk'}
+        </span>
+      </td>
+    </tr>
+  `).join('');
+}
+
+// ══════════════════════════════════════════════════
+// UI helpers
+// ══════════════════════════════════════════════════
+
+function showLoading() {
+  document.getElementById('tx-empty').classList.add('hidden');
+  document.getElementById('tx-analysis').classList.add('hidden');
+  document.getElementById('tx-loading').classList.remove('hidden');
+}
+
+function hideLoading() {
+  document.getElementById('tx-loading').classList.add('hidden');
+}
+
+function setStatus(label, color) {
+  const b = document.getElementById('status-badge');
+  b.textContent = label;
+  b.className   = `badge badge-${color}`;
+  document.getElementById('global-spinner').classList.toggle('hidden', color !== 'blue');
+}
+
+function riskClass(prob) {
+  if (prob >= THRESHOLD * 2) return 'red';
+  if (prob >= THRESHOLD)     return 'amber';
+  return 'green';
+}
+
+function fmtPct(p) { return (p * 100).toFixed(3) + '%'; }
+
+// Manual form toggle
+function toggleManual() {
+  const form     = document.getElementById('manual-form');
+  const chevron  = document.getElementById('manual-chevron');
+  const open     = !form.classList.contains('hidden');
+  form.classList.toggle('hidden', open);
+  chevron.style.transform = open ? '' : 'rotate(90deg)';
+}
+
+// ══════════════════════════════════════════════════
+// Merchant Lookup (standalone view)
+// ══════════════════════════════════════════════════
+
+function setMerchant(id) {
+  document.getElementById('merchant-input').value = id;
+  runMerchant();
+}
+
+async function runMerchant() {
+  const id = document.getElementById('merchant-input').value.trim();
+  if (!id) return;
+  setStatus('Looking up…', 'blue');
+  try {
+    const res = await fetch('/api/merchant/' + encodeURIComponent(id));
+    if (!res.ok) throw new Error(await res.text());
+    renderMerchant(await res.json());
+  } catch(e) {
+    setStatus('Error', 'red');
+    alert('Error: ' + e.message);
+  } finally {
+    setStatus('Ready', 'slate');
+  }
+}
+
+function renderMerchant(data) {
+  document.getElementById('merchant-empty').classList.add('hidden');
+  document.getElementById('merchant-result').classList.remove('hidden');
+  document.getElementById('m-note').classList.add('hidden');
+
+  document.getElementById('m-id').textContent = data.merchant_id;
+
+  if (data.risk_score === null || data.risk_score === undefined) {
+    document.getElementById('m-score').textContent = '—';
+    document.getElementById('m-pct').textContent   = '—';
+    document.getElementById('m-badge').className   = 'badge badge-slate mt-1';
+    document.getElementById('m-badge').textContent = 'NOT FOUND';
+    document.getElementById('m-bar').style.width   = '0%';
+    document.getElementById('m-note').classList.remove('hidden');
+    document.getElementById('m-note-text').textContent = data.note || 'Not found.';
+    return;
+  }
+
+  const s  = data.risk_score;
+  const mc = data.is_high_risk ? 'red' : 'green';
+  document.getElementById('m-score').textContent    = (s * 100).toFixed(1) + '%';
+  document.getElementById('m-score').className      = `risk-number text-4xl mt-0.5 text-${mc}-600`;
+  document.getElementById('m-pct').textContent      = 'P' + data.percentile.toFixed(0);
+  document.getElementById('m-bar').style.width      = (s * 100) + '%';
+  document.getElementById('m-bar').className        = `h-full rounded-full transition-all duration-500 bg-${mc}-500`;
+  document.getElementById('m-badge').textContent    = data.is_high_risk ? 'HIGH RISK' : 'LOW RISK';
+  document.getElementById('m-badge').className      = `badge badge-${mc} mt-1`;
+}
+
+// ══════════════════════════════════════════════════
+// Daily Briefing
+// ══════════════════════════════════════════════════
+
+function loadBriefingExample() {
+  document.getElementById('briefing-input').value = JSON.stringify(BRIEFING_EXAMPLE, null, 2);
+}
+
+async function runBriefing() {
+  let alerts;
+  try { alerts = JSON.parse(document.getElementById('briefing-input').value); }
+  catch(e) { alert('Invalid JSON. Please check the format.'); return; }
+
+  setStatus('Generating…', 'blue');
+  try {
+    const res = await fetch('/api/briefing', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({alerts}),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    renderBriefing(await res.json());
+  } catch(e) {
+    setStatus('Error', 'red');
+    alert('Error: ' + e.message);
+  } finally {
+    setStatus('Ready', 'slate');
+  }
+}
+
+function renderBriefing(data) {
+  document.getElementById('briefing-empty').classList.add('hidden');
+  document.getElementById('briefing-result').classList.remove('hidden');
+  document.getElementById('briefing-summary').textContent = data.summary;
+
+  const nb = data.merchants.filter(m => m.action === 'BLOCK').length;
+  const ni = data.merchants.filter(m => m.action === 'INVESTIGATE').length;
+  const nm = data.merchants.filter(m => m.action === 'MONITOR').length;
+  document.getElementById('briefing-counts').innerHTML = `
+    <span class="badge badge-red">BLOCK ${nb}</span>
+    <span class="badge badge-amber">INVESTIGATE ${ni}</span>
+    <span class="badge badge-green">MONITOR ${nm}</span>
+  `;
+
+  const tbody = document.getElementById('briefing-table-body');
+  tbody.innerHTML = data.merchants.map(m => {
+    const ac = m.action === 'BLOCK' ? 'action-block' : m.action === 'INVESTIGATE' ? 'action-invest' : 'action-monitor';
+    const hr = m.is_high_risk_merchant ? `<span class="badge badge-red ml-1">HR</span>` : '';
+    return `
+      <tr class="border-b border-slate-50 hover:bg-slate-50">
+        <td class="px-5 py-3 mono text-xs font-medium text-slate-800">${m.merchant_id}${hr}</td>
+        <td class="px-4 py-3 text-center text-sm font-semibold text-slate-700">${m.n_alerts}</td>
+        <td class="px-4 py-3 text-right mono text-xs text-slate-600">${fmtPct(m.avg_fraud_prob)}</td>
+        <td class="px-4 py-3 text-right mono text-xs font-semibold ${m.max_fraud_prob >= THRESHOLD*2 ? 'text-red-600' : m.max_fraud_prob >= THRESHOLD ? 'text-amber-600' : 'text-slate-600'}">${fmtPct(m.max_fraud_prob)}</td>
+        <td class="px-4 py-3 text-right mono text-xs text-slate-600">€${m.total_amount.toLocaleString('es-ES',{minimumFractionDigits:2})}</td>
+        <td class="px-4 py-3 text-center mono text-xs ${m.is_high_risk_merchant ? 'text-red-600 font-semibold' : 'text-slate-500'}">${m.merchant_risk_score !== null ? (m.merchant_risk_score*100).toFixed(1)+'%' : '—'}</td>
+        <td class="px-5 py-3 text-center"><span class="badge ${ac} font-bold tracking-wider">${m.action}</span></td>
+      </tr>
+    `;
+  }).join('');
+}
+
+// ══════════════════════════════════════════════════
+// Keyboard shortcut
+// ══════════════════════════════════════════════════
+
+document.getElementById('merchant-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') runMerchant();
+});
+
+// Start
+init();
+</script>
+</body>
+</html>
